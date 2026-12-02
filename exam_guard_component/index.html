@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>pmai_exam_guard</title></head>
+<body style="margin:0;background:transparent">
+<script>
+/*
+  Exam guard for Ideopal.
+
+  This page is a tiny Streamlit "component" (no plugin or npm needed). It is invisible. When the exam starts it
+  installs the guard into the main page. The guard:
+    - switches off copy, cut, paste, select, right-click, drag, print and the usual developer-tool keys
+    - draws a faint watermark with the student's name and roll number over the whole screen
+    - asks for full screen, and covers the questions whenever the student leaves the exam window
+    - counts those departures as violations and reports them to the app
+    - shows a countdown timer
+  What no website can do: stop a phone camera, a second device or a person reading over a shoulder.
+*/
+
+// ---------------------------------------------------------------------------
+// The guard itself. It runs inside the MAIN page (not inside this small frame),
+// so that it keeps working even when Streamlit redraws the exam.
+// ---------------------------------------------------------------------------
+function guardMain(cfg) {
+  var doc = document;
+  var timers = [], listeners = [];
+  var violations = cfg.violations || 0;
+  var blocked = 0, seq = 0, began = false, awayNow = false, finished = false, flash = false;
+  var fsWanted = !!cfg.require_fullscreen && !!doc.documentElement.requestFullscreen;
+  var deadline = Date.now() + Math.max(0, cfg.seconds_left || 0) * 1000;
+  var timeoutSent = false;
+
+  function on(target, name, fn, opts) {
+    target.addEventListener(name, fn, opts === undefined ? true : opts);
+    listeners.push([target, name, fn, opts === undefined ? true : opts]);
+  }
+  function emit(type) {
+    window.dispatchEvent(new CustomEvent("pmai-guard", {
+      detail: {type: type, violations: violations, blocked: blocked, seq: ++seq, t: Date.now()}
+    }));
+  }
+
+  // ---- styles -------------------------------------------------------------------------------
+  var style = doc.createElement("style");
+  style.id = "pmai-guard-style";
+  style.textContent =
+    "html,body,.stApp,.stApp *{-webkit-user-select:none!important;user-select:none!important;" +
+    "-webkit-touch-callout:none!important}" +
+    "input,textarea{-webkit-user-select:text!important;user-select:text!important}" +
+    "img,svg{-webkit-user-drag:none!important;user-drag:none!important}" +
+    "@media print{html{display:none!important}}" +
+    "#pmai-cover{position:fixed;inset:0;z-index:2147483647;background:#0f1117;color:#fff;display:none;" +
+    "align-items:center;justify-content:center;text-align:center;font-family:Arial,sans-serif;padding:24px}" +
+    "#pmai-cover .box{max-width:620px}" +
+    "#pmai-cover h2{margin:0 0 12px;font-size:26px}" +
+    "#pmai-cover p{margin:8px 0;font-size:16px;line-height:1.5}" +
+    "#pmai-cover button{margin-top:18px;background:#ff4b4b;color:#fff;border:0;border-radius:8px;" +
+    "padding:12px 26px;font-size:17px;cursor:pointer}" +
+    "#pmai-timer{position:fixed;top:10px;right:16px;z-index:2147483000;background:rgba(20,20,30,.88);color:#fff;" +
+    "font:600 15px Arial,sans-serif;padding:6px 14px;border-radius:999px;pointer-events:none}" +
+    "#pmai-toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:2147483000;" +
+    "background:#222;color:#fff;font:15px Arial,sans-serif;padding:10px 18px;border-radius:8px;display:none}" +
+    "#pmai-wm{position:fixed;inset:0;z-index:2147482000;pointer-events:none}";
+  doc.head.appendChild(style);
+
+  // ---- watermark ----------------------------------------------------------------------------
+  var text = (cfg.name + "  |  " + cfg.roll + "  |  " + cfg.token).replace(/[<>&"]/g, "");
+  var svg = "<svg xmlns='http://www.w3.org/2000/svg' width='360' height='220'>" +
+    "<text x='20' y='140' transform='rotate(-24 20 140)' font-family='Arial' font-size='15' " +
+    "fill='%23808080' fill-opacity='0.26'>" + text + "</text></svg>";
+  var wm = doc.createElement("div");
+  wm.id = "pmai-wm";
+  wm.style.backgroundImage = "url(\"data:image/svg+xml;utf8," + svg.replace(/#/g, "%23") + "\")";
+  doc.body.appendChild(wm);
+
+  // ---- timer, toast, cover ------------------------------------------------------------------
+  var timer = doc.createElement("div");
+  timer.id = "pmai-timer";
+  doc.body.appendChild(timer);
+  var toast = doc.createElement("div");
+  toast.id = "pmai-toast";
+  doc.body.appendChild(toast);
+  var cover = doc.createElement("div");
+  cover.id = "pmai-cover";
+  doc.body.appendChild(cover);
+
+  function say(msg) {
+    toast.textContent = msg;
+    toast.style.display = "block";
+    setTimeout(function () { toast.style.display = "none"; }, 2200);
+  }
+  function showCover(title, lines, buttonText) {
+    var html = "<div class='box'><h2>" + title + "</h2>";
+    lines.forEach(function (l) { html += "<p>" + l + "</p>"; });
+    if (buttonText) html += "<button id='pmai-go'>" + buttonText + "</button>";
+    cover.innerHTML = html + "</div>";
+    cover.style.display = "flex";
+    var go = doc.getElementById("pmai-go");
+    if (go) go.onclick = enter;
+  }
+  function hideCover() { cover.style.display = "none"; }
+
+  function enter() {
+    var finish = function () { began = true; refresh(); };
+    if (fsWanted && !doc.fullscreenElement) {
+      doc.documentElement.requestFullscreen().then(finish, function () { fsWanted = false; finish(); });
+    } else { finish(); }
+  }
+
+  // ---- state: is the student in the exam window? -------------------------------------------
+  function inWindow() {
+    if (doc.hidden) return "tab_hidden";
+    if (fsWanted && !doc.fullscreenElement) return "left_fullscreen";
+    if (!doc.hasFocus()) return "focus_lost";
+    return "";
+  }
+  function refresh() {
+    if (finished) return;
+    if (violations >= cfg.max_violations) {
+      showCover("Exam stopped", ["Too many rule violations. Your answers are being submitted."]);
+      return;
+    }
+    if (flash) return;
+    var away = inWindow();
+    if (!began) {
+      showCover("Before you start", [
+        "This is a supervised exam. Copying, screenshots and leaving this window are not allowed.",
+        "Leaving the window, leaving full screen or switching tabs counts as a violation. " +
+        "After " + cfg.max_violations + " violations your exam is submitted automatically.",
+        "Your name and roll number are shown faintly on every screen."],
+        fsWanted ? "Enter full screen and begin" : "Begin exam");
+      return;
+    }
+    if (away) {
+      if (!awayNow) {
+        awayNow = true;
+        violations += 1;
+        emit(away);
+      }
+      if (violations >= cfg.max_violations) {
+        showCover("Exam stopped", ["Too many rule violations. Your answers are being submitted."]);
+        return;
+      }
+      showCover("Exam paused",
+        ["You left the exam window (" + away.replace("_", " ") + ").",
+         "Violation " + violations + " of " + cfg.max_violations + ". The questions are hidden until you return."],
+        fsWanted ? "Return to full screen" : "Return to the exam");
+    } else {
+      awayNow = false;
+      hideCover();
+    }
+  }
+
+  // ---- blocking ------------------------------------------------------------------------------
+  function isTyping(el) { return el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA"); }
+  ["copy", "cut", "paste", "contextmenu", "dragstart", "drop"].forEach(function (n) {
+    on(doc, n, function (e) {
+      e.preventDefault(); e.stopPropagation(); blocked += 1; say("This is switched off during the exam.");
+    });
+  });
+  on(doc, "selectstart", function (e) { if (!isTyping(e.target)) e.preventDefault(); });
+  on(doc, "keydown", function (e) {
+    var k = (e.key || "").toLowerCase(), mod = e.ctrlKey || e.metaKey;
+    var bad = (mod && "cxvaspufg".indexOf(k) > -1 && k.length === 1) ||
+              (mod && e.shiftKey && "ijcs".indexOf(k) > -1 && k.length === 1) ||
+              k === "f12" || k === "printscreen";
+    if (bad) { e.preventDefault(); e.stopPropagation(); blocked += 1; say("This is switched off during the exam."); }
+  });
+  on(doc, "keyup", function (e) {
+    if ((e.key || "").toLowerCase() === "printscreen") {
+      try { navigator.clipboard.writeText("Screenshots are not allowed in the exam."); } catch (x) {}
+      flash = true;
+      showCover("Screenshots are not allowed", ["Your name and roll number are recorded on every screen."]);
+      setTimeout(function () { flash = false; refresh(); }, 1500);
+    }
+  });
+  on(window, "beforeprint", function () { showCover("Printing is not allowed", []); });
+  on(window, "afterprint", function () { refresh(); });
+
+  // ---- watching ------------------------------------------------------------------------------
+  on(doc, "visibilitychange", refresh, false);
+  on(doc, "fullscreenchange", refresh, false);
+  on(window, "blur", refresh, false);
+  on(window, "focus", refresh, false);
+  timers.push(setInterval(refresh, 400));
+
+  function tick() {
+    var left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+    var m = Math.floor(left / 60), s = left % 60;
+    timer.textContent = "Time left  " + (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
+    timer.style.background = left <= 60 ? "rgba(200,30,30,.92)" : "rgba(20,20,30,.88)";
+    if (left === 0 && !timeoutSent && began) { timeoutSent = true; emit("timeout"); }
+  }
+  timers.push(setInterval(tick, 500));
+  tick();
+
+  // If the exam frame disappears (the exam ended), remove everything.
+  var frame = window.__pmaiGuardFrame;
+  timers.push(setInterval(function () { if (frame && !frame.isConnected) api.destroy(); }, 500));
+
+  var api = {
+    destroy: function () {
+      finished = true;
+      timers.forEach(clearInterval);
+      listeners.forEach(function (l) { l[0].removeEventListener(l[1], l[2], l[3]); });
+      [style, wm, timer, toast, cover].forEach(function (n) { if (n && n.parentNode) n.parentNode.removeChild(n); });
+      try { if (doc.fullscreenElement) doc.exitFullscreen(); } catch (x) {}
+      delete window.__pmaiGuard;
+    },
+    state: function () { return {violations: violations, blocked: blocked, began: began}; }
+  };
+  window.__pmaiGuard = api;
+  refresh();
+}
+
+// ---------------------------------------------------------------------------
+// Streamlit component plumbing (this small frame only passes messages)
+// ---------------------------------------------------------------------------
+(function () {
+  var P = window.parent, installed = false, relay = null;
+  function send(type, data) {
+    P.postMessage(Object.assign({isStreamlitMessage: true, type: type}, data || {}), "*");
+  }
+  function install(args) {
+    if (P.__pmaiGuard) P.__pmaiGuard.destroy();
+    P.__pmaiGuardFrame = window.frameElement;
+    var s = P.document.createElement("script");
+    s.textContent = "(" + guardMain.toString() + ")(" + JSON.stringify(args) + ");";
+    P.document.head.appendChild(s);
+    s.parentNode.removeChild(s);
+    relay = function (e) { send("streamlit:setComponentValue", {value: e.detail, dataType: "json"}); };
+    P.addEventListener("pmai-guard", relay);
+    window.addEventListener("pagehide", function () {
+      P.removeEventListener("pmai-guard", relay);
+      if (P.__pmaiGuard) P.__pmaiGuard.destroy();
+    });
+    installed = true;
+  }
+  window.addEventListener("message", function (event) {
+    var d = event.data;
+    if (!d || d.type !== "streamlit:render") return;
+    if (!installed) install(d.args || {});
+  });
+  send("streamlit:componentReady", {apiVersion: 1});
+  send("streamlit:setFrameHeight", {height: 0});
+})();
+</script>
+</body>
+</html>

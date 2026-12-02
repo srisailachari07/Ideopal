@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+*.db-journal
+api_key.txt
+gemini_key.txt
+admin_key.txt
+.env
+backups/
+selftest_output/
+selftest_report.txt
+.streamlit/secrets.toml
+.venv/
+venv/
+*.zip
+.DS_Store

@@ -1,0 +1,11 @@
+__pycache__
+*.pyc
+.pytest_cache
+tests
+*.db
+*.db-journal
+api_key.txt
+gemini_key.txt
+admin_key.txt
+backups
+.git

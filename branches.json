@@ -1,0 +1,63 @@
+{
+  "ECE": [
+    "Embedded Systems", "Internet of Things (IoT)", "VLSI Design and Verification",
+    "Digital Signal Processing", "Digital Image and Video Processing",
+    "Radar and Microwave Engineering", "Wireless and Mobile Communications (4G/5G/6G)",
+    "Optical Fiber Communications", "Satellite Communication", "Antenna Design and RF",
+    "Robotics and Automation", "Biomedical Electronics", "AI/ML on Edge Devices",
+    "FPGA-based Design", "Sensors and Instrumentation", "Audio and Speech Processing",
+    "Drone and UAV Electronics"
+  ],
+  "CSE / IT": [
+    "Machine Learning", "Deep Learning and Computer Vision", "Natural Language Processing",
+    "Generative AI and LLM Applications", "Cybersecurity and Ethical Hacking",
+    "Cloud Computing and DevOps", "Web Development", "Mobile App Development", "Blockchain",
+    "Data Science and Big Data", "Internet of Things (IoT)", "Software Engineering and Testing",
+    "Database and Information Systems", "Game Development and AR/VR",
+    "Networks and Distributed Systems"
+  ],
+  "CSE (AI&ML / Data Science / Cyber Security / IoT)": [
+    "Reinforcement Learning", "Explainable AI", "Recommender Systems",
+    "Analytics, Forecasting and Data Visualisation", "Malware Analysis",
+    "Intrusion Detection", "Digital Forensics", "Smart Devices and Sensor Networks",
+    "Edge Computing"
+  ],
+  "EEE": [
+    "Power Systems and Smart Grid", "Electric Vehicles and Charging",
+    "Renewable Energy (Solar, Wind)", "Power Electronics and Drives", "Control Systems",
+    "Electrical Machines", "High Voltage Engineering", "Energy Management and Conservation",
+    "Battery and Energy Storage", "Industrial Automation (PLC/SCADA)",
+    "Power Quality and Protection"
+  ],
+  "Mechanical": [
+    "Robotics and Mechatronics", "3D Printing and Additive Manufacturing",
+    "CAD/CAM and Simulation (FEA, CFD)", "Thermal Engineering and HVAC",
+    "Automotive Engineering and EVs", "Manufacturing and Production",
+    "Renewable Energy Systems", "Material Science and Composites",
+    "Industrial Engineering and Automation", "Design Optimisation", "Aerospace and Drones"
+  ],
+  "Civil": [
+    "Structural Analysis and Design", "Smart and Sustainable Cities",
+    "Green Building and Energy-efficient Design", "Water Resources and Irrigation",
+    "Geotechnical Engineering", "Transportation and Traffic Engineering",
+    "Environmental Engineering and Waste Management", "Construction Management and BIM",
+    "Concrete and Material Technology", "Surveying, GIS and Remote Sensing",
+    "Disaster Management"
+  ],
+  "Chemical": [
+    "Process Design and Simulation", "Water and Wastewater Treatment",
+    "Green and Sustainable Chemistry", "Biofuels and Energy", "Polymer Technology",
+    "Process Control and Automation", "Nanomaterials", "Pollution Control"
+  ],
+  "Biotechnology / Biomedical": [
+    "Bioinformatics", "Medical Devices", "Health Monitoring Systems"
+  ],
+  "Agricultural Engineering": [
+    "Smart Farming", "Precision Agriculture"
+  ],
+  "Cross-branch (team projects)": [
+    "Smart Agriculture (ECE + CSE + Agri)", "Healthcare Devices (ECE + Biomedical + AI)",
+    "Electric Vehicles (EEE + Mechanical + ECE)",
+    "Smart City Infrastructure (Civil + IoT + CSE)", "Drones (ECE + Mechanical + AI)"
+  ]
+}

@@ -1,0 +1,6 @@
+streamlit>=1.40
+anthropic
+python-docx
+openpyxl
+python-pptx
+reportlab
