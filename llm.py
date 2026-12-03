@@ -8,6 +8,7 @@ and retries once if the reply was badly formed.
 
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -247,7 +248,18 @@ def extract_json(text):
     start, end = text.find("{"), text.rfind("}")
     if start == -1 or end == -1:
         raise ValueError("The reply did not contain JSON.")
-    return json.loads(text[start:end + 1])
+    body = text[start:end + 1]
+    try:
+        return json.loads(body, strict=False)
+    except ValueError as first:
+        # Models sometimes leave a trailing comma, a // comment or an unquoted key. Repair those and try again.
+        fixed = re.sub(r"^\s*//.*$", "", body, flags=re.M)
+        fixed = re.sub(r",\s*([}\]])", r"\1", fixed)
+        fixed = re.sub(r"([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:", r'\1"\2":', fixed)
+        try:
+            return json.loads(fixed, strict=False)
+        except ValueError:
+            raise first
 
 
 def ask_json(system, user, validate, max_tokens=3000, retries=1):
