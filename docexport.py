@@ -19,6 +19,7 @@ from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
 import diagrams
+import figures
 
 PLACEHOLDER = re.compile(r"(\[STUDENT:[^\]]*\])")
 
@@ -124,17 +125,55 @@ def _update_fields_on_open(doc):
     settings.append(el)
 
 
-def render_diagram_png(diagram):
-    """PNG bytes for a {'nodes','edges'} diagram, or None if Graphviz is not installed."""
-    exe = shutil.which("dot")
-    if not exe:
-        return None
-    source = diagrams.dot(diagram["nodes"], diagram["edges"], "LR")
+def render_diagram_png(diagram, narrow=False):
+    """PNG bytes for a {'nodes','edges'} diagram. Drawn with Pillow, so no extra program is needed."""
     try:
-        done = subprocess.run([exe, "-Tpng", "-Gdpi=150"], input=source.encode("utf-8"), capture_output=True, timeout=30)
-        return done.stdout if done.returncode == 0 and done.stdout else None
-    except (OSError, subprocess.SubprocessError):
+        return figures.render_png(diagram, narrow=narrow)
+    except Exception:                                   # a picture must never stop the whole book
         return None
+
+
+def _add_picture(doc, png, width_in, max_height_in=6.5):
+    w, h = figures.png_size(png)
+    width = min(width_in, max_height_in * w / h, max(w / 180, 2.0))
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.keep_with_next = True
+    p.add_run().add_picture(io.BytesIO(png), width=Inches(width))
+
+
+def _photo_png(raw):
+    """Evidence photo as PNG/JPEG bytes that Word accepts (webp is converted)."""
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(raw))
+        if im.format in ("PNG", "JPEG"):
+            return raw
+        out = io.BytesIO()
+        im.convert("RGB").save(out, "PNG")
+        return out.getvalue()
+    except Exception:
+        return None
+
+
+def _figure_in_book(doc, it):
+    """Lead-in sentence, the picture, then the caption."""
+    if it["type"] == "table":
+        _body(doc, f"{it['label']} gives the {it['title'].lower()}.")
+        _caption(doc, f"{it['label']}: {it['title']}")
+        _table(doc, it["header"], it["rows"], widths=it["widths"])
+        doc.add_paragraph()
+        return
+    png = render_diagram_png(it["diagram"]) if it["type"] == "figure" else _photo_png(it["data"])
+    lead = f"Refer to {it['label']} ({it['title']})."
+    if it.get("explain"):
+        lead += " " + it["explain"]
+    if png:
+        _body(doc, lead)
+        _add_picture(doc, png, 5.2)
+    else:
+        _body(doc, f"[STUDENT: insert {it['label']} here: {it['title']}]")
+    _caption(doc, f"{it['label']}: {it['title']}")
 
 
 def _team(details):
@@ -151,7 +190,7 @@ def _team(details):
 ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"]
 
 
-def paper_docx(paper, student, details):
+def paper_docx(paper, student, details, plan=None, evidence=None):
     doc = Document()
     for st_name in ("Normal",):
         _style_font(doc.styles[st_name], "Times New Roman", 10)
@@ -195,6 +234,7 @@ def paper_docx(paper, student, details):
     if paper["keywords"]:
         justified(", ".join(paper["keywords"]), bold_lead="Keywords—")
 
+    extra = figures.paper_items(paper, plan, None, evidence) if plan else {}
     for n, sec in enumerate(paper["sections"]):
         h = doc.add_paragraph()
         h.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -204,6 +244,19 @@ def paper_docx(paper, student, details):
         run.font.size = Pt(10)
         for para in sec["paragraphs"]:
             justified(para)
+        for it in extra.get(n, []):
+            png = render_diagram_png(it["diagram"], narrow=True) if it["type"] == "figure" else _photo_png(it["data"])
+            lead = f"{it['label']} shows the {it['title'][0].lower() + it['title'][1:]}."
+            if it.get("explain"):
+                lead += " " + it["explain"]
+            if png:
+                justified(lead)
+                _add_picture(doc, png, 3.3, max_height_in=4.2)
+            cap = doc.add_paragraph()
+            cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            cap.paragraph_format.space_after = Pt(6)
+            add_text(cap, f"{it['label']}. {it['title']}" if png else
+                     f"[STUDENT: insert {it['label']} here: {it['title']}]", size=8.5, italic=True)
 
     h = doc.add_paragraph()
     h.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -220,6 +273,159 @@ def paper_docx(paper, student, details):
     doc.save(out)
     return out.getvalue()
 
+
+
+# ---------------------------------------------------------------------------
+# Table of contents: filled in at once (page numbers are estimated), and Word can refresh it
+# ---------------------------------------------------------------------------
+TEXT_WIDTH_IN = 6.0                          # 8.5 inch page, 1.5 inch left and 1 inch right margins
+PAGE_HEIGHT_IN = 9.0                         # 11 inch page, 1 inch top and bottom
+
+
+def _leader_line(paragraph, text, page, size, indent=0.0, bold=False):
+    from docx.enum.text import WD_TAB_ALIGNMENT, WD_TAB_LEADER
+    pf = paragraph.paragraph_format
+    pf.left_indent = Inches(indent)
+    pf.space_after = Pt(2)
+    pf.line_spacing = 1.15
+    pf.tab_stops.add_tab_stop(Inches(TEXT_WIDTH_IN), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS)
+    add_text(paragraph, text, bold=bold or None, size=size)
+    add_text(paragraph, "\t" + str(page), size=size)
+
+
+def _fld(run, kind=None, instruction=None):
+    if kind:
+        el = OxmlElement("w:fldChar")
+        el.set(qn("w:fldCharType"), kind)
+    else:
+        el = OxmlElement("w:instrText")
+        el.set(qn("xml:space"), "preserve")
+        el.text = instruction
+    run._r.append(el)
+
+
+def _toc(doc, entries, size):
+    """A real Word TOC field whose first result is already written, so it shows at once.
+    entries = [(level, text, page)]. Press F9 in Word (or choose Yes when Word asks to update fields) for exact page numbers."""
+    paragraphs = []
+    for level, text, page in entries:
+        p = doc.add_paragraph()
+        _leader_line(p, text, page, size, indent=0.0 if level == 1 else 0.3, bold=level == 1)
+        paragraphs.append(p)
+    if not paragraphs:
+        return
+    from docx.text.run import Run
+    first = paragraphs[0]
+    anchor = first.runs[0]._r
+    for kind, instruction in (("begin", None), (None, ' TOC \\o "1-2" \\h \\z \\u '), ("separate", None)):
+        r = OxmlElement("w:r")
+        anchor.addprevious(r)
+        _fld(Run(r, first), kind, instruction)
+    _fld(paragraphs[-1].add_run(), "end")
+
+
+def _clean_for_toc(text):
+    return " ".join(str(text).split())
+
+
+def _estimate_pages(book, layout, plan, guides, size, spacing):
+    """Estimated page number (counted from the first page of Chapter 1) of every heading and figure.
+    Walks through the book the way Word will lay it out. It can be off by a page or two; Word fixes it on update."""
+    line_h = size * spacing * 1.12 / 72                 # inches per line of body text
+    cpl = TEXT_WIDTH_IN * 72 / (size * 0.45)            # characters per line
+    state = {"page": 1, "y": 0.0}
+
+    def flow(h, split=True):
+        if split:
+            state["y"] += h
+            while state["y"] > PAGE_HEIGHT_IN:
+                state["y"] -= PAGE_HEIGHT_IN
+                state["page"] += 1
+        elif state["y"] + h > PAGE_HEIGHT_IN:
+            state["page"] += 1
+            state["y"] = h
+        else:
+            state["y"] += h
+
+    def para(text):
+        lines = max(1, -(-len(str(text)) // int(cpl)))
+        flow(lines * line_h + 6 / 72)
+
+    def new_page():
+        if state["y"] > 0:
+            state["page"] += 1
+        state["y"] = 0.0
+
+    def item(it):
+        if it["type"] == "table":
+            rows = it.get("rows") or []
+            h = 0.3
+            for r in rows:
+                widest = max(-(-len(str(c)) // max(int(w * 72 / (size * 0.5)), 1)) for c, w in zip(r, it["widths"]))
+                h += 0.22 + 0.17 * max(widest, 1) * (size / 12)
+            para(f"{it['label']} gives the {it['title'].lower()}.")
+            flow(line_h + 6 / 72, split=False)
+            flow(h, split=h < PAGE_HEIGHT_IN)
+        else:
+            png = None
+            try:
+                png = figures.render_png(it["diagram"]) if it["type"] == "figure" else _photo_png(it["data"])
+            except Exception:
+                png = None
+            lead = f"Refer to {it['label']} ({it['title']}). {it.get('explain', '')}"
+            if png:
+                para(lead)
+                w, h = figures.png_size(png)
+                width = min(5.2, 6.5 * w / h, max(w / 180, 2.0))
+                flow(width * h / w + 0.15 + 2 * line_h, split=False)
+            else:
+                para(lead)
+        pages["figures"][it["label"]] = state["page"]
+
+    pages = {"toc": [], "figures": {}}
+    for n, ch in enumerate(book["chapters"], 1):
+        new_page()
+        flow(1.0 + 0.1 * line_h * 4)
+        pages["toc"].append((1, f"CHAPTER {n}: {_clean_for_toc(ch['title']).upper()}", state["page"]))
+        slot = layout["chapters"].get(n, {"after": {}, "end": []})
+        for k, s in enumerate(ch["sections"], 1):
+            flow((size + 2) * spacing * 1.17 / 72 + 18 / 72, split=False)
+            flow(2 * line_h, split=False)
+            state["y"] -= 2 * line_h
+            pages["toc"].append((2, f"{n}.{k} {_clean_for_toc(s['heading'])}", state["page"]))
+            for p_ in s["paragraphs"]:
+                para(p_)
+            for it in slot["after"].get(s["heading"], []):
+                item(it)
+        for it in slot["end"]:
+            item(it)
+        if ch["title"] == "Results and Discussion" and layout["missing"]:
+            para("[STUDENT: insert a screenshot ... " + "; ".join(layout["missing"]) + "]")
+    new_page()
+    pages["toc"].append((1, "REFERENCES", state["page"]))
+    for i, ref in enumerate(book.get("references") or ["x"], 1):
+        para(f"[{i}] {ref}")
+    have = [(s, guides.get(s["id"])) for s in plan["sections"] if guides.get(s["id"])]
+    if have:
+        new_page()
+        pages["toc"].append((1, "APPENDIX A: BUILD PROCEDURE", state["page"]))
+        for s, g in have:
+            flow(0.5, split=False)
+            pages["toc"].append((2, f"A.{s['id']} {figures._clean_title(s['title'])}", state["page"]))
+            for step in g.get("steps", []):
+                para("Step. " + " ".join(str(step.get(k, "")) for k in ("do", "details", "expect")))
+            for c in g.get("connections") or []:
+                flow(0.25)
+        codes = [(s, g) for s, g in have if g.get("files") or g.get("code")]
+        if codes:
+            new_page()
+            pages["toc"].append((1, "APPENDIX B: PROGRAM LISTING", state["page"]))
+            for s, g in codes:
+                flow(0.5, split=False)
+                pages["toc"].append((2, f"B.{s['id']} Code for section {s['id']}: {figures._clean_title(s['title'])}", state["page"]))
+                for f in g.get("files") or [{"code": g.get("code", "")}]:
+                    flow(1.5 * line_h + len(str(f["code"]).splitlines()) * 0.152)
+    return pages
 
 # ---------------------------------------------------------------------------
 # JNTUA-style project book
@@ -256,19 +462,38 @@ def _table(doc, header, rows, widths=None):
     table = doc.add_table(rows=1, cols=len(header))
     table.style = "Table Grid"
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    for i, text in enumerate(header):
-        cell = table.rows[0].cells[i]
+    table.autofit = False
+    small = len(header) > 3
+    size = 10 if small else 11
+
+    def fill(cell, text, bold=None):
         cell.text = ""
-        add_text(cell.paragraphs[0], text, bold=True, size=11)
+        p = cell.paragraphs[0]
+        p.paragraph_format.line_spacing = 1.0
+        p.paragraph_format.space_after = Pt(2)
+        add_text(p, str(text), bold=bold, size=size)
+
+    for i, text in enumerate(header):
+        fill(table.rows[0].cells[i], text, bold=True)
     for row in rows:
         cells = table.add_row().cells
         for i, text in enumerate(row):
-            cells[i].text = ""
-            add_text(cells[i].paragraphs[0], str(text), size=11)
+            fill(cells[i], text)
     if widths:
+        for i, w in enumerate(widths):
+            table.columns[i].width = Inches(w)
         for row in table.rows:
             for i, w in enumerate(widths):
                 row.cells[i].width = Inches(w)
+    for r, row in enumerate(table.rows):                 # header repeats on each page; rows are not cut in half
+        trPr = row._tr.get_or_add_trPr()
+        trPr.append(OxmlElement("w:cantSplit"))
+        if r == 0:
+            trPr.append(OxmlElement("w:tblHeader"))
+        if r < 2 or len(table.rows) <= 8 and r < len(table.rows) - 1:
+            for cell in row.cells:
+                for p in cell.paragraphs:
+                    p.paragraph_format.keep_with_next = True
     return table
 
 
@@ -276,10 +501,11 @@ def _caption(doc, text):
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     add_text(p, text, bold=True, size=11)
+    p.paragraph_format.keep_with_next = True
     return p
 
 
-def book_docx(book, student, details, plan, chosen_title, idea, guides=None):
+def book_docx(book, student, details, plan, chosen_title, idea, guides=None, evidence=None, observed=None):
     font = details.get("font") or "Times New Roman"
     size = int(details.get("font_size") or 12)
     spacing = float(details.get("line_spacing") or 1.5)
@@ -372,28 +598,35 @@ def book_docx(book, student, details, plan, chosen_title, idea, guides=None):
 
     # ---- contents and figures
     _page_break(doc)
+    layout = figures.book_layout(book, plan, idea, guides, evidence, observed)
+    pages = _estimate_pages(book, layout, plan, guides or {}, size, spacing)
     _center(doc, "TABLE OF CONTENTS", size=size + 2, bold=True, space_after=12)
-    _field(doc.add_paragraph(), 'TOC \\o "1-2" \\h \\z \\u')
-
-    figures = _collect_figures(plan)
+    _toc(doc, pages["toc"], size)
     _page_break(doc)
     _center(doc, "LIST OF FIGURES AND TABLES", size=size + 2, bold=True, space_after=12)
-    for no, cap in figures["list"]:
-        doc.add_paragraph(f"{no}  {cap}")
+    for no, cap in layout["list"]:
+        _leader_line(doc.add_paragraph(), f"{no}  {cap}", pages["figures"].get(no, ""), size)
 
     # ---- main body: new section, arabic page numbers from 1
     body = doc.add_section(WD_SECTION.NEW_PAGE)
     _page_number_format(body, "decimal", 1)
 
     for n, ch in enumerate(book["chapters"], 1):
-        _heading(doc, f"CHAPTER {n}", 1, center=True, page_break=(n > 1))
-        _center(doc, ch["title"], size=size + 4, bold=True, space_after=10, caps=True)
+        h = _heading(doc, f"CHAPTER {n}", 1, center=True, page_break=(n > 1))
+        h.add_run().add_break()
+        add_text(h, ch["title"].upper())
+        slot = layout["chapters"].get(n, {"after": {}, "end": []})
         for k, s in enumerate(ch["sections"], 1):
             _heading(doc, f"{n}.{k} {s['heading']}", 2)
             for para in s["paragraphs"]:
                 _body(doc, para)
-        if ch["title"] == "System Design":
-            _design_extras(doc, plan, n, len(ch["sections"]) + 1, figures)
+            for it in slot["after"].get(s["heading"], []):
+                _figure_in_book(doc, it)
+        for it in slot["end"]:
+            _figure_in_book(doc, it)
+        if ch["title"] == "Results and Discussion" and layout["missing"]:
+            _body(doc, "[STUDENT: insert a screenshot or photo of the output of each of these sections, with a caption: "
+                       + "; ".join(layout["missing"]) + ".]")
 
     # ---- references
     _heading(doc, "REFERENCES", 1, center=True, page_break=True)
@@ -431,7 +664,7 @@ def _appendices(doc, plan, guides, font):
     _body(doc, "This appendix lists the steps followed to build each section of the project, with the connections made "
                "and the result expected after each section.")
     for s, g in have:
-        _heading(doc, f"A.{s['id']} {s['title']}", 2)
+        _heading(doc, f"A.{s['id']} {figures._clean_title(s['title'])}", 2)
         if g.get("why"):
             _body(doc, g["why"])
         for n, step in enumerate(g.get("steps", []), 1):
@@ -451,45 +684,10 @@ def _appendices(doc, plan, guides, font):
         _heading(doc, "APPENDIX B: PROGRAM LISTING", 1, center=True, page_break=True)
         _body(doc, "[STUDENT: replace the sample code below with the final program you actually used, if it differs.]")
         for s, g in codes:
-            _heading(doc, f"B.{s['id']} Code for section {s['id']}: {s['title']}", 2)
+            _heading(doc, f"B.{s['id']} Code for section {s['id']}: {figures._clean_title(s['title'])}", 2)
             for f in g.get("files") or [{"filename": "", "code": g.get("code", ""), "explained": g.get("code_explained", [])}]:
                 if f["filename"]:
                     _body(doc, f"File: {f['filename']}")
                 _code_block(doc, f["code"])
                 for e in f.get("explained", []):
                     _body(doc, f"{e['part']}: {e['meaning']}")
-
-
-def _all_diagrams(plan):
-    found = [{"title": "Block diagram of the proposed system", "kind": "blocks",
-              "nodes": plan["blocks"], "edges": plan["links"]}]
-    for d in plan.get("extra_diagrams") or []:
-        found.append(d)
-    return [d for d in found if d.get("nodes") and d.get("edges")]
-
-
-def _collect_figures(plan):
-    """Figure numbers are 3.x because the pictures sit in Chapter 3 (System Design)."""
-    items = [("Table 3.1", "List of components and tools")]
-    figs = _all_diagrams(plan)
-    for i, d in enumerate(figs, 1):
-        items.append((f"Figure 3.{i}", d["title"]))
-    return {"list": items, "diagrams": figs}
-
-
-def _design_extras(doc, plan, chapter_no, next_sub, figures):
-    _heading(doc, f"{chapter_no}.{next_sub} Components and diagrams", 2)
-    _caption(doc, "Table 3.1: List of components and tools")
-    rows = [[m["item"], m["quantity"], m["purpose"], m["approx_cost_inr"]] for m in plan["materials"]]
-    _table(doc, ["Component", "Qty", "Purpose", "Approx. cost (INR)"], rows, widths=[1.7, 0.5, 2.2, 0.9])
-    for i, d in enumerate(figures["diagrams"], 1):
-        doc.add_paragraph()
-        png = render_diagram_png(d)
-        if png:
-            p = doc.add_paragraph()
-            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            p.add_run().add_picture(io.BytesIO(png), width=Inches(5.0))
-        else:
-            _body(doc, "[STUDENT: draw this diagram and insert it here. Boxes: " +
-                  ", ".join(n["label"] for n in d["nodes"]) + "]")
-        _caption(doc, f"Figure 3.{i}: {d['title']}")

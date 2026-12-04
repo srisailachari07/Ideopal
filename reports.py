@@ -7,6 +7,9 @@ saved after each section. Two honesty rules are built into every prompt:
   2. The AI may only list references it is sure exist. The app still tells the student to check each one.
 """
 
+import re
+
+import figures
 import llm
 
 # ---------------------------------------------------------------------------
@@ -59,7 +62,7 @@ def _clean_sections(value):
 # ---------------------------------------------------------------------------
 # The project facts the AI is given
 # ---------------------------------------------------------------------------
-def project_facts(student, idea, plan, chosen_title, notes):
+def project_facts(student, idea, plan, chosen_title, notes, evidence=None, scores=None):
     """One text block describing the real project. `notes` is {section_id: student's saved note}."""
     import categories
     lines = [f"Branch: {student.get('branch', '')}", f"Domain: {student.get('domain', '')}",
@@ -78,7 +81,40 @@ def project_facts(student, idea, plan, chosen_title, notes):
     for s in plan["sections"]:
         note = (notes.get(s["id"]) or "").strip() or "(no note saved)"
         lines.append(f"  Section {s['id']}: {s['title']} - goal: {s.get('goal', '')}. Student's note: {note}")
+    lines += evidence_lines(plan, evidence, scores)
     return "\n".join(lines)
+
+
+def evidence_lines(plan, evidence=None, scores=None):
+    """What the student really recorded: screenshots (as described by the AI), their answers, and section test scores."""
+    evidence, scores = evidence or {}, scores or {}
+    out = []
+    for s in plan["sections"]:
+        ev, score = evidence.get(s["id"]), scores.get(s["id"])
+        if not ev and score is None:
+            continue
+        parts = []
+        if ev:
+            review = ev.get("review") or {}
+            if ev.get("note"):
+                parts.append(f"the student says the picture shows: {ev['note']}")
+            if review.get("seen"):
+                parts.append(f"the picture, as described by the AI reviewer: {review['seen']}")
+            if review.get("matches"):
+                parts.append("matches the expected output: " + "; ".join(review["matches"][:3]))
+            if review.get("missing"):
+                parts.append("not visible in the picture: " + "; ".join(review["missing"][:3]))
+            answers = [" ".join(str(a).split())[:220] for a in ev.get("answers") or [] if str(a).strip()]
+            qs = review.get("questions") or []
+            for i, a in enumerate(answers[:3]):
+                parts.append(f"student's own answer to \"{qs[i] if i < len(qs) else 'a check question'}\": {a}")
+        if score is not None:
+            parts.append(f"score in the section test: {score} percent")
+        out.append(f"  Evidence for section {s['id']} ({s['title']}): " + " | ".join(parts))
+    if out:
+        out.insert(0, "Evidence the student uploaded while building (use it for the Results and Discussion; it is the only "
+                      "source of observed values):")
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -181,19 +217,19 @@ def chapter_outline(plan):
             + [(f"{t}", f"What {t} is and exactly how it is used in this project.") for t in tools]
             + [("Power and wiring overview", "How power and connections are arranged across the whole project.")])),
         ("Implementation", (
-            [(f"Section {s['id']}: {s['title']}", f"Goal: {s.get('goal', '')}. Describe how it was built, in the order done, "
+            [(f"Section {s['id']}: {figures._clean_title(s['title'])}", f"Goal: {s.get('goal', '')}. Describe how it was built, in the order done, "
                                                    "using the student's note for this section.") for s in plan["sections"]]
             + [("Integration of all parts", "How the finished sections were joined into one working system."),
                ("Testing procedure", "How each part and the whole system were tested."),
                ("Problems faced and solutions", "Difficulties met during the build and how they were solved.")])),
         ("Results and Discussion", [
-            ("Test setup", "The arrangement used for the final tests."),
-            ("Test procedure", "Step by step, how the final tests were carried out."),
-            ("Observations", "What was observed, using [STUDENT: ...] marks for any number the notes do not give."),
-            ("Verification against the expected output", "How the checks in the plan were passed."),
-            ("Discussion", "What the observations mean and why the system behaved as it did."),
-            ("Comparison with the objectives", "Each objective and whether it was met."),
-            ("Challenges and lessons learnt", "Technical and teamwork lessons."),
+            ("Test setup", "The arrangement used for the final tests, taken from the evidence entries and the build notes."),
+            ("Test procedure", "Step by step, how the final tests were carried out, following the build sections the evidence covers."),
+            ("Observations", "What was actually observed, section by section, from the evidence entries: the student's notes, what each picture shows, and the section test scores. Name each section and its picture. Use [STUDENT: ...] only for a value that no evidence gives."),
+            ("Verification against the expected output", "Compare what the evidence shows with the expected output, check by check. Say honestly where a picture or note shows a check was only partly met."),
+            ("Discussion", "What the observed results mean and why the system behaved as it did, based on the evidence entries."),
+            ("Comparison with the objectives", "Each objective and whether the evidence shows it was met."),
+            ("Challenges and lessons learnt", "Technical and teamwork lessons, using the student's own answers to the evidence questions about what was hard and how it was solved."),
         ]),
         ("Conclusion and Future Scope", [
             ("Conclusion", "A clear conclusion of the whole project."),
@@ -240,7 +276,7 @@ project facts say). A major book is about 55 pages and a minor report about 30, 
 {HONESTY}
 
 For EACH subsection asked for, write {WORDS_PER_SUBSECTION} words in exactly 3 paragraphs of 70 to 100 words each. Use the subsection headings exactly as given.
-General background knowledge (how a component works, what a technique is) may be explained in full. Facts about THIS project must
+In the Results and Discussion chapter, every statement about what happened must come from the evidence entries in the project facts. General background knowledge (how a component works, what a technique is) may be explained in full. Facts about THIS project must
 come only from the project facts. Respond ONLY with valid JSON in the shape given."""
 
 CHAPTER_SHAPE = """{"sections": [{"heading": "subsection heading exactly as given", "paragraphs": ["paragraph"]}]}"""
@@ -305,9 +341,19 @@ def write_book(facts, title, plan, progress=None, resume=None, checkpoint=None):
             book["abstract"], book["references"] = ab["abstract"], ab["references"]
             if checkpoint:
                 checkpoint(book)
+        if not book.get("diagrams"):                       # project-specific diagrams for every chapter (one call)
+            try:
+                book["diagrams"] = figures.generate_book_diagrams(facts)
+            except llm.NoApiKey:
+                raise
+            except Exception as error:                     # the book still gets the diagrams made from the plan
+                llm.log(f"book diagrams skipped: {str(error)[:150]}")
+                book["diagrams"] = []
+            if checkpoint:
+                checkpoint(book)
         done += 1
         if progress:
-            progress(done / total, "Abstract written")
+            progress(done / total, "Abstract and diagrams ready")
         for n, (ch_title, subs) in enumerate(outline, 1):
             existing = next((c for c in book["chapters"] if c["title"] == ch_title), None)
             if existing is None:
@@ -336,6 +382,31 @@ def write_book(facts, title, plan, progress=None, resume=None, checkpoint=None):
         chapters = [{"title": t, "sections": demo_group([h for h, _ in subs])["sections"]} for t, subs in outline]
         return {"partial": False, "abstract": "[Demo] A real abstract appears when an API key is set for " + title + ".",
                 "chapters": chapters, "references": []}, True
+
+
+RESULTS_TITLE = "Results and Discussion"
+
+
+def rewrite_results(book, facts, plan, progress=None):
+    """Write the Results and Discussion chapter again, from the evidence now in `facts`. The other chapters stay as they are.
+    Returns a new book dict. Raises llm.NoApiKey or another error if the AI cannot be used."""
+    outline = dict(chapter_outline(plan))
+    subs = outline[RESULTS_TITLE]
+    heading_list = "\n".join(f"Chapter {n}: {t}: " + "; ".join(h for h, _ in sb) for n, (t, sb) in enumerate(chapter_outline(plan), 1))
+    number = [t for t, _ in chapter_outline(plan)].index(RESULTS_TITLE) + 1
+    written = []
+    for g in range(0, len(subs), GROUP_SIZE):
+        group = subs[g:g + GROUP_SIZE]
+        asked = "\n".join(f"- {h}: {brief}" for h, brief in group)
+        user = (f"Project facts:\n{facts}\n\nThe whole book has these chapters and subsections (for context, so you "
+                f"do not repeat what other subsections cover):\n{heading_list}\n\nNow write ONLY these subsections of "
+                f"Chapter {number}: {RESULTS_TITLE}\n{asked}\n\nReturn JSON in exactly this shape:\n{CHAPTER_SHAPE}")
+        data = llm.ask_json(CHAPTER_SYSTEM, user, make_validate_group([h for h, _ in group]), max_tokens=6000, retries=2)
+        written.extend(data["sections"])
+        if progress:
+            progress(min((g + GROUP_SIZE) / len(subs), 1.0), f"Results and Discussion ({len(written)} of {len(subs)})")
+    chapters = [dict(c, sections=written) if c["title"] == RESULTS_TITLE else c for c in book["chapters"]]
+    return dict(book, chapters=chapters)
 
 
 def book_words(book):

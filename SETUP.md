@@ -146,5 +146,5 @@ See EXAM_SECURITY.md. Files: `examguard.py`, `exam_guard_component/index.html`. 
 ## Paper and book (Stages 4 and 5)
 After every build section is passed, open "Paper and book": fill in your details, then write the IEEE paper and the JNTUA
 project book and download them as Word files. Yellow [STUDENT: ...] marks are values only you can supply.
-Needs `pip install python-docx`. Install Graphviz (graphviz.org) to get diagrams drawn into the book.
+Needs `pip install python-docx`. Diagrams are drawn into the book by Ideopal itself (no extra program needed).
 See DEPLOY.md for hosting and mobile use.

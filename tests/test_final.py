@@ -116,6 +116,11 @@ def _fake_ai(calls, fail_on=None):
             "of this report. " * 4).strip()
 
     def fake(system, user, validate, max_tokens=3000, retries=1):
+        if "Draw diagrams for a final-year" in system:          # the one diagram call is not a text group
+            node = lambda i, l: {"id": i, "label": l}
+            d = lambda ch: {"chapter": ch, "title": f"{ch} diagram", "kind": "flow", "explain": "x",
+                            "nodes": [node("a", "A"), node("b", "B")], "edges": [{"from": "a", "to": "b", "label": ""}]}
+            return validate({"diagrams": [d("design"), d("results"), d("introduction")]})
         calls.append(1)
         if fail_on and len(calls) == fail_on:
             raise ValueError("pretend the network failed")

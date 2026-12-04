@@ -34,6 +34,7 @@ import buildguide
 import config
 import db
 import diagrams
+import figures
 import evidence
 import examguard
 import foundation
@@ -1314,6 +1315,42 @@ def load_section_guide(section):
     return S.section_guide
 
 
+def _install_first(section, guide):
+    """What to install before this section: the guide's own steps, plus the official steps for tools it mentions."""
+    import toolguide
+    own = guide.get("install") or []
+    text = " ".join([" ".join(guide.get("prepare") or []), " ".join(guide.get("setup_commands") or []),
+                     " ".join(guide.get("you_need") or []), " ".join(f["filename"] for f in guide.get("files") or []),
+                     " ".join(i["name"] for i in own)])
+    named = " ".join(i["name"].lower() for i in own)
+    extra = [i for i in toolguide.match(text, limit=6) if toolguide.TOOLS[i]["name"].lower().split(" (")[0] not in named][:4]
+    if not own and not extra:
+        return
+    st.subheader("Install these first")
+    st.caption("Skip any you already have. Run the check after each install. If the check fails, read the fix, then ask the mentor below.")
+    for k, t in enumerate(own):
+        with st.expander(f"{t['name']}" + (f": {t['why']}" if t.get("why") else ""), expanded=section["id"] == 1 and k < 2):
+            for n, step in enumerate(t["steps"], 1):
+                st.write(f"{n}. {step}")
+            if t.get("check"):
+                st.markdown("**Check it worked**")
+                st.code(t["check"], language="bash")
+                if t.get("expected"):
+                    st.success(f"You should see: {t['expected']}")
+            if t.get("if_fails"):
+                st.warning(f"If it fails: {t['if_fails']}")
+            ids = toolguide.match(t["name"], limit=1)
+            if ids:
+                st.link_button("Open the official download page", toolguide.TOOLS[ids[0]]["url"],
+                               key=f"inst_{section['id']}_{k}_{ids[0]}")
+    for i in extra:
+        t = toolguide.TOOLS[i]
+        with st.expander(f"{t['name']}: {t['what']}"):
+            for n, step in enumerate(t["steps"], 1):
+                st.write(f"{n}. {step}")
+            st.link_button("Open the official page", t["url"], key=f"instx_{section['id']}_{i}")
+
+
 def section_view():
     guard_section()
     student, section = S.student, current_section()
@@ -1331,6 +1368,8 @@ def section_view():
         st.markdown("**Get ready first**\n" + "\n".join(f"- {x}" for x in guide["prepare"]))
     if guide["you_need"]:
         st.markdown("**You need**\n" + "\n".join(f"- {x}" for x in guide["you_need"]))
+
+    _install_first(section, guide)
 
     if guide["learn_first"]:
         st.subheader("Learn this first")
@@ -1356,10 +1395,17 @@ def section_view():
     for i, step in enumerate(guide["steps"], start=1):
         with st.container(border=True):
             st.markdown(f"**Step {i}.** {step['do']}")
+            if step.get("where"):
+                st.caption(f"Where: {step['where']}")
+            if step.get("command"):
+                st.code(step["command"], language="bash")
             if step.get("details"):
                 st.markdown(step["details"])
             if step.get("expect"):
                 st.success(f"You should see: {step['expect']}")
+            if step.get("screenshot"):
+                st.info(f"Take a screenshot here: {step['screenshot']}. Upload it in the evidence check-in below. "
+                        "It goes into your project book.")
             if step["why"]:
                 st.caption(f"Why: {step['why']}")
     if guide.get("assembly_tips"):
@@ -1473,6 +1519,9 @@ def evidence_block(student, key, section, guide):
     st.subheader("Evidence check-in")
     st.write("Upload a clear photo or screenshot of your result for this section, then answer three short questions in your "
              "own words. This shows you built it yourself. It does not replace the section test.")
+    st.info("Your picture is also placed in your project book and paper as a figure (Implementation and Results chapters), "
+            "with your one-line description as its caption. Choose a clear screenshot of the real output, and keep personal "
+            "details like passwords or keys out of it.")
     ev = db.load_evidence(student["id"], key, section["id"])
     up = st.file_uploader("Photo or screenshot (PNG, JPG or WEBP)", type=["png", "jpg", "jpeg", "webp"],
                           key=f"ev_file_{section['id']}")
@@ -1603,7 +1652,9 @@ def final_facts():
     plan, idea = S.plan, S.student["idea"]
     key = buildguide.plan_key(idea)
     notes = {s["id"]: db.load_build_log(S.student["id"], key, s["id"])["note"] for s in plan["sections"]}
-    facts = reports.project_facts(S.student, idea, plan, S.chosen_title, notes)
+    evid = _evidence_for_docs(key)
+    scores = db.best_scores(S.student["id"], build_track())
+    facts = reports.project_facts(S.student, idea, plan, S.chosen_title, notes, evid, scores)
     return plan, key, facts
 
 
@@ -1718,6 +1769,23 @@ def final_view():
         go("home")
 
 
+def _evidence_for_docs(key):
+    """{section id: evidence row with the picture} for the sections the student has proved."""
+    found = {}
+    for s in S.plan["sections"]:
+        ev = db.load_evidence(S.student["id"], key, s["id"])
+        if ev and ev.get("data"):
+            found[s["id"]] = ev
+    return found
+
+
+def _observed_for_docs(key):
+    """{section id: {note, score}}: what the student wrote after each section and the section test score."""
+    scores = db.best_scores(S.student["id"], build_track())
+    return {s["id"]: {"note": db.load_build_log(S.student["id"], key, s["id"])["note"], "score": scores.get(s["id"])}
+            for s in S.plan["sections"]}
+
+
 def _document_preview(doc, kind, details, key, title):
     """Show what was written, the warnings, and the download button."""
     st.warning("Read every line. This is a draft written from your own notes. Replace each yellow [STUDENT: ...] mark with "
@@ -1730,7 +1798,10 @@ def _document_preview(doc, kind, details, key, title):
             with st.expander(s["heading"]):
                 for p in s["paragraphs"]:
                     st.write(p)
-        data = docexport.paper_docx(doc, S.student, dict(reports.DEFAULT_DETAILS, **details))
+        evid = _evidence_for_docs(key)
+        data = docexport.paper_docx(doc, S.student, dict(reports.DEFAULT_DETAILS, **details), S.plan, evid)
+        n_fig = sum(len(v) for v in figures.paper_items(doc, S.plan, None, evid).values())
+        st.caption(f"The paper includes {n_fig} figures: the block diagram, a flow diagram and your own output screenshot.")
     else:
         st.markdown("**Abstract**")
         st.write(doc["abstract"])
@@ -1740,15 +1811,47 @@ def _document_preview(doc, kind, details, key, title):
                     st.markdown(f"**{s['heading']}**")
                     for p in s["paragraphs"]:
                         st.write(p)
-        if not docexport.shutil.which("dot"):
-            st.caption("Tip: install Graphviz on this computer (graphviz.org) and your diagrams are drawn into the book "
-                       "automatically. Without it, the book has a note where each diagram goes.")
+        if not doc.get("diagrams") and not doc.get("partial") and S.get("book_demo") is not doc:
+            st.info("This book was written before project-specific diagrams were added. Press the button to draw them "
+                    "(your text is not changed).")
+            if st.button("Draw diagrams for my book", key="draw_book_diagrams"):
+                with st.spinner("Drawing diagrams for every chapter..."):
+                    try:
+                        _, _, facts_ = final_facts()
+                        doc["diagrams"] = figures.generate_book_diagrams(facts_)
+                        db.save_document(S.student["id"], "book", key, doc)
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Could not draw the diagrams now: {e}")
+        if S.get("book_demo") is not doc and not doc.get("partial"):
+            with st.container(border=True):
+                st.markdown("**Results and Discussion from your evidence**")
+                st.caption("Press this after you have uploaded your screenshots and notes. It writes only the Results and "
+                           "Discussion chapter again, from your notes, your screenshots, your answers and your section test "
+                           "scores. The other chapters stay as they are.")
+                if st.button("Rewrite Results and Discussion from my evidence", key="rewrite_results"):
+                    bar = st.progress(0.0, text="Reading your evidence...")
+                    try:
+                        _, _, facts_ = final_facts()
+                        doc = reports.rewrite_results(doc, facts_, S.plan, lambda f, t: bar.progress(min(f, 1.0), text=t))
+                        db.save_document(S.student["id"], "book", key, doc)
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Could not rewrite the chapter now: {e}")
         full = dict(reports.DEFAULT_DETAILS, **details)
         guides = {s["id"]: db.load_section(S.student["id"], key, s["id"]) for s in S.plan["sections"]}
         pages = reports.estimate_pages(doc, full, S.plan)
         st.metric("Estimated length", f"about {pages} pages", help="JNTUA books are usually 50 to 60 pages. "
                   "Diagrams, code and your own additions change the final count.")
-        data = docexport.book_docx(doc, S.student, full, S.plan, S.chosen_title, S.student["idea"], guides)
+        evid = _evidence_for_docs(key)
+        observed = _observed_for_docs(key)
+        layout = figures.book_layout(doc, S.plan, S.student["idea"], guides, evid, observed)
+        st.metric("Figures and tables in the book", layout["count"],
+                  help="Diagrams for every chapter, plus your own output screenshots from the build sections.")
+        if layout["missing"]:
+            st.caption("No screenshot yet for: " + "; ".join(layout["missing"]) + ". Upload one in the evidence check-in "
+                       "of each section and it is placed in your book as a figure.")
+        data = docexport.book_docx(doc, S.student, full, S.plan, S.chosen_title, S.student["idea"], guides, evid, observed)
     if doc.get("references") is not None and not doc["references"]:
         st.caption("No references were added by the AI. Add your own in the Word file (IEEE style).")
     st.download_button("Download as Word (.docx)", data, file_name=download_name(kind), mime=DOCX_MIME,

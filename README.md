@@ -20,8 +20,7 @@ python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
 
-Then open http://localhost:8501. Python 3.10 or newer is needed. Optional: install [Graphviz](https://graphviz.org/download/)
-so diagrams are drawn into the Word files.
+Then open http://localhost:8501. Python 3.10 or newer is needed. Diagrams in the book are drawn by Ideopal itself, so nothing else needs installing.
 
 ## Add your Gemini key
 

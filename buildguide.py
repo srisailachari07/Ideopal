@@ -263,7 +263,7 @@ def build_track(idea, mode):
 # =====================================================================
 # 2. ONE BUILD SECTION
 # =====================================================================
-SECTION_VERSION = 3   # raised when the guide format gains something new; older saved guides are written again
+SECTION_VERSION = 4   # raised when the guide format gains something new; older saved guides are written again
 
 SECTION_SYSTEM = """You are Ideopal, a mentor for final-year B.Tech students in India.
 
@@ -275,10 +275,24 @@ Rules:
 - time_needed: how long this section takes. prepare: 3 to 6 things to have ready before starting (parts, tools,
   software installed, files downloaded).
 - learn_first: 2 to 4 short concepts the student needs for THIS section only, each explained in 2 to 3 simple sentences.
-- steps: 6 to 14 numbered actions in the exact order to do them. Each step has:
-  do (the action in one sentence), details (HOW to do it, in 1 to 3 sentences: which menu to click, which command to
-  type, which wire goes where, what to look at), expect (what the student should see or notice right after this
-  step, so they know it worked) and why (a short reason).
+- THE STUDENT IS A BEGINNER ON A WINDOWS LAPTOP. Never assume anything is already installed or known. Never say "set up
+  the environment" or "configure the database" without the exact clicks or commands. Name the real folder, window and menu.
+- install: EVERY software tool, library, driver or board support package that this section needs and that an earlier section
+  did not already install (the first section installs the basics: for example Python, VS Code, Git, a project folder and a
+  virtual environment). For each one give: name; why (one short sentence: what it is used for here); steps (4 to 8 numbered
+  actions for Windows, starting with the official download page by NAME of the site, then each click: which installer, which
+  options to tick such as "Add Python to PATH", which button to press, and when to restart); check (the exact command or action
+  that proves it works, for example "python --version"); expected (the exact output, for example "Python 3.12.x"); if_fails (the
+  most common error and its fix). Leave install empty only if the section really needs nothing new.
+- steps: 8 to 16 numbered actions in the exact order to do them, so small that a first-year student can follow each one.
+  Each step has:
+  do (the action in one sentence), where (the window or app to be in: for example "PowerShell", "VS Code terminal",
+  "Arduino IDE", "your browser", "File Explorer"), command (the exact text to type or paste, or empty if the step is clicking or
+  looking; never put several unrelated commands in one step), details (HOW to do it, in 1 to 3 sentences: which menu to click,
+  which folder, which wire goes where, what to look at), expect (what the student should see right after this step, so they
+  know it worked, quoting the real message when there is one), why (a short reason) and screenshot (empty for most steps; for the
+  2 to 4 steps whose result proves the work, say exactly what to capture, for example "the terminal showing Uvicorn running on
+  http://127.0.0.1:8000"). The last screenshot step is the section's final output.
 - connections: for hardware, a table of the connections to make: from (part and pin or terminal), to, and a note.
   Use real pin names only when you are sure of them for a common board. If you are not sure, write "see your
   board's pinout" in the note. For software-only sections leave it empty.
@@ -321,7 +335,9 @@ SECTION_SHAPE = """{
   "prepare": ["have this ready 1", "have this ready 2"],
   "you_need": ["item 1", "item 2"],
   "learn_first": [{"concept": "name", "explain": "simple explanation"}],
-  "steps": [{"do": "one clear action", "details": "how to do it", "expect": "what you should see", "why": "short reason"}],
+  "install": [{"name": "Python 3.12", "why": "runs the project code", "steps": ["Open python.org/downloads in your browser", "Click Download Python", "Run the installer and TICK Add python.exe to PATH", "Click Install Now, then Close"],
+               "check": "python --version", "expected": "Python 3.12.x", "if_fails": "'python' is not recognized: reinstall and tick Add to PATH"}],
+  "steps": [{"do": "one clear action", "where": "PowerShell", "command": "python --version", "details": "how to do it", "expect": "what you should see", "why": "short reason", "screenshot": "what to capture, or empty"}],
   "connections": [{"from": "Sensor VCC", "to": "3.3V pin", "note": "power"}],
   "assembly_tips": ["hardware only: how to place, solder or mount safely"],
   "setup_commands": ["pip install flask"],
@@ -369,7 +385,8 @@ def validate_section(data):
     steps = []
     for s in data.get("steps") or []:
         if isinstance(s, dict) and str(s.get("do", "")).strip():
-            steps.append({k: str(s.get(k, "")).strip() for k in ("do", "details", "expect", "why")})
+            steps.append({k: str(s.get(k, "") or "").strip() for k in ("do", "where", "command", "details", "expect", "why",
+                                                                      "screenshot")})
     if len(steps) < 5:
         raise ValueError("The section needs at least 5 steps (6 to 14 is expected).")
     checks = _text_list(data.get("check_output"))
@@ -390,7 +407,14 @@ def validate_section(data):
     run = data.get("run") if isinstance(data.get("run"), dict) else {}
     measures = [{k: str(c.get(k, "")).strip() for k in ("what", "how", "expected")}
                 for c in data.get("measurements") or [] if isinstance(c, dict) and str(c.get("what", "")).strip()]
-    return {"version": SECTION_VERSION, "files": files,
+    install = []
+    for t in data.get("install") or []:
+        if isinstance(t, dict) and str(t.get("name", "")).strip() and _text_list(t.get("steps")):
+            install.append({"name": str(t["name"]).strip(), "why": str(t.get("why", "") or "").strip(),
+                            "steps": _text_list(t.get("steps")), "check": str(t.get("check", "") or "").strip(),
+                            "expected": str(t.get("expected", "") or "").strip(),
+                            "if_fails": str(t.get("if_fails", "") or "").strip()})
+    return {"version": SECTION_VERSION, "install": install, "files": files,
             "assembly_tips": _text_list(data.get("assembly_tips")), "setup_commands": _text_list(data.get("setup_commands")),
             "run": {"command": str(run.get("command", "")).strip(), "expected_output": str(run.get("expected_output", "")).strip()},
             "measurements": measures, "why": str(data.get("why", "")).strip(),
@@ -413,8 +437,11 @@ def demo_section(section):
             "time_needed": "Sample: 2 hours", "prepare": ["Sample thing to have ready"],
             "you_need": ["Sample item"],
             "learn_first": [{"concept": "Sample concept", "explain": "Sample explanation."}],
-            "steps": [{"do": f"Sample step {i}", "details": "Sample details of how to do it.",
-                       "expect": "Sample: what you should see.", "why": "Sample reason"} for i in range(1, 5)],
+            "install": [{"name": "Sample tool", "why": "Sample reason", "steps": ["Sample install step 1", "Sample install step 2"],
+                         "check": "sample --version", "expected": "Sample 1.0", "if_fails": "Sample fix"}],
+            "steps": [{"do": f"Sample step {i}", "where": "PowerShell", "command": "echo sample", "details": "Sample details of how to do it.",
+                       "expect": "Sample: what you should see.", "why": "Sample reason",
+                       "screenshot": "Sample: capture the result" if i == 4 else ""} for i in range(1, 5)],
             "connections": [{"from": "Sample part pin", "to": "Sample board pin", "note": "see your board's pinout"}],
             "files": [{"filename": "main.py", "language": "python", "purpose": "Sample file (demo mode)",
                        "code": "print('Sample code. A real, complete file appears when an API key is set.')",
@@ -466,7 +493,7 @@ def get_section(student, idea, plan, section, title=None, mode="live"):
             f"Goal of this section: {section['goal']}\n\n"
             f"Return JSON in exactly this shape:\n{SECTION_SHAPE}")
     try:
-        data = llm.ask_json(SECTION_SYSTEM, user, validate_section, max_tokens=14000, retries=2)
+        data = llm.ask_json(SECTION_SYSTEM, user, validate_section, max_tokens=16000, retries=2)
     except llm.NoApiKey:
         return demo_section(section), "demo"
     db.save_section(student["id"], plan_key(idea), section["id"], data)

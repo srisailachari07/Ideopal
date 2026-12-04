@@ -590,6 +590,14 @@ def copy_project(from_id, to_id):
     return True
 
 
+def best_scores(student_id, track):
+    """{topic_id: best score} of the student's test attempts on one track (for the results table in the book)."""
+    with closing(connect()) as con:
+        return {r["topic_id"]: r["best"] for r in con.execute(
+            "SELECT topic_id, MAX(score) best FROM attempts WHERE student_id = ? AND track = ? GROUP BY topic_id",
+            (student_id, track))}
+
+
 def passed_counts(student_id):
     """{track: number of different topics passed}, for the team progress table."""
     with closing(connect()) as con:
