@@ -61,12 +61,26 @@ def _gemini_call(model, system, user, max_tokens, json_mode=True, tools=None, ti
     }
     if tools:
         body["tools"] = tools
-    request = urllib.request.Request(
-        url, data=json.dumps(body).encode("utf-8"), method="POST",
-        headers={"Content-Type": "application/json",
-                 "x-goog-api-key": os.environ["GEMINI_API_KEY"]})
-    with urllib.request.urlopen(request, timeout=timeout) as reply:
-        return json.loads(reply.read().decode("utf-8"))
+    # Gemini "flash" models spend a lot of time thinking before they write. Writing guides, lessons and reports does not
+    # need that, and switching it off makes long answers several times faster. Set GEMINI_THINKING=-1 to turn it back on.
+    thinking = os.environ.get("GEMINI_THINKING", "0")
+    use_thinking_setting = not tools and thinking not in ("", "-1")
+    for attempt in range(2):
+        if use_thinking_setting and attempt == 0:
+            generation["thinkingConfig"] = {"thinkingBudget": int(thinking)}
+        else:
+            generation.pop("thinkingConfig", None)
+        request = urllib.request.Request(
+            url, data=json.dumps(body).encode("utf-8"), method="POST",
+            headers={"Content-Type": "application/json",
+                     "x-goog-api-key": os.environ["GEMINI_API_KEY"]})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as reply:
+                return json.loads(reply.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            if error.code == 400 and use_thinking_setting and attempt == 0:
+                continue                       # this model does not accept the thinking setting: ask again without it
+            raise
 
 
 def _text_of(data):
@@ -189,6 +203,7 @@ def ask_text(system, user, max_tokens=3000, json_mode=True):
         raise NoApiKey()
     if which == "gemini":
         return _text_of(_gemini_data(system, user, max_tokens, json_mode,
+                                    timeout=75 if max_tokens <= 6000 else 140,
                                     deadline=max(150, min(300, max_tokens // 50))))
     import anthropic  # imported here so demo mode works even if the package is missing
     response = anthropic.Anthropic().messages.create(

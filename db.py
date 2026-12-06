@@ -1,7 +1,6 @@
 """
-db.py - saves everything in a small SQLite database file (pmai.db).
-
-SQLite comes with Python, so nothing extra to install.
+db.py - saves everything in a small SQLite database file (pmai.db), or in an online Postgres database when
+DATABASE_URL is set (see pgcompat.py). SQLite comes with Python, so nothing extra to install on your own computer.
 Tables:
   students   - who the student is, and the domain and project idea they chose
   syllabi    - the foundation syllabus for each domain (saved so Claude is called only once)
@@ -13,6 +12,7 @@ Tables:
 """
 
 import json
+import os
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -21,7 +21,19 @@ import auth
 import config
 
 
+def database_url():
+    """The online database address (DATABASE_URL), or "" to use the pmai.db file on this computer."""
+    return os.environ.get("DATABASE_URL", "").strip()
+
+
+def storage_kind():
+    return "online" if database_url() else "file"
+
+
 def connect():
+    if database_url():
+        import pgcompat
+        return pgcompat.connect(database_url())
     con = sqlite3.connect(config.DB_PATH)
     con.row_factory = sqlite3.Row
     return con
@@ -87,6 +99,15 @@ def init_db():
         );
         CREATE TABLE IF NOT EXISTS login_sessions (
             token_hash TEXT PRIMARY KEY, student_id INTEGER NOT NULL, expires_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS projects (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL, plan_key TEXT NOT NULL,
+            branch TEXT, domain TEXT, idea_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT,
+            UNIQUE (student_id, plan_key)
+        );
+        CREATE TABLE IF NOT EXISTS feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER, role TEXT, rating INTEGER,
+            ratings_json TEXT, liked TEXT, improve TEXT, suggestion TEXT, page TEXT, created_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS build_log (
             student_id INTEGER NOT NULL, plan_key TEXT NOT NULL, section_id INTEGER NOT NULL,
@@ -629,7 +650,7 @@ def adopt_old_foundations(student_id, old, new):
 
 
 # ---- stay signed in after a page refresh ---------------------------------------------------------------------
-SESSION_DAYS = 7
+SESSION_DAYS = 30
 
 
 def _hash_token(token):
@@ -661,7 +682,171 @@ def student_for_login_session(token):
     return get_student(row["student_id"])
 
 
+def extend_login_session(token):
+    """Keep a student who uses the app signed in: each return pushes the expiry out again."""
+    if token:
+        with closing(connect()) as con, con:
+            con.execute("UPDATE login_sessions SET expires_at = ? WHERE token_hash = ?",
+                        ((datetime.now() + timedelta(days=SESSION_DAYS)).isoformat(timespec="seconds"), _hash_token(token)))
+
+
 def end_login_session(token):
     if token:
         with closing(connect()) as con, con:
             con.execute("DELETE FROM login_sessions WHERE token_hash = ?", (_hash_token(token),))
+
+
+# ---- feedback from students and other users -----------------------------------------------------------------
+FEEDBACK_ROLES = ("Student", "Teacher or guide", "Parent or other visitor")
+FEEDBACK_ASPECTS = ("Easy to use", "Clear learning steps", "Software and hardware install steps",
+                    "Project book and paper", "Speed")
+
+
+def add_feedback(student_id, role, rating, ratings, liked="", improve="", suggestion="", page=""):
+    """Save one feedback form. rating is 1 to 5 overall; ratings maps an aspect to 1 to 5."""
+    rating = max(1, min(5, int(rating)))
+    clean = {k: max(1, min(5, int(v))) for k, v in (ratings or {}).items() if k in FEEDBACK_ASPECTS}
+    if role not in FEEDBACK_ROLES:
+        role = FEEDBACK_ROLES[0]
+    with closing(connect()) as con, con:
+        cur = con.execute(
+            "INSERT INTO feedback (student_id, role, rating, ratings_json, liked, improve, suggestion, page, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (student_id, role, rating, json.dumps(clean), (liked or "")[:1500], (improve or "")[:1500],
+             (suggestion or "")[:2000], (page or "")[:40], datetime.now().isoformat(timespec="seconds")))
+        return cur.lastrowid
+
+
+def list_feedback(limit=500):
+    with closing(connect()) as con:
+        rows = con.execute(
+            "SELECT f.*, s.name AS name, s.roll_no AS roll_no FROM feedback f LEFT JOIN students s ON s.id = f.student_id "
+            "ORDER BY f.id DESC LIMIT ?", (limit,)).fetchall()
+    out = []
+    for r in rows:
+        r = dict(r)
+        r["ratings"] = json.loads(r.get("ratings_json") or "{}")
+        out.append(r)
+    return out
+
+
+def feedback_summary():
+    """Count, average overall rating and average per aspect."""
+    rows = list_feedback(5000)
+    if not rows:
+        return {"count": 0, "average": None, "aspects": {}}
+    aspects = {}
+    for a in FEEDBACK_ASPECTS:
+        vals = [r["ratings"][a] for r in rows if a in r["ratings"]]
+        if vals:
+            aspects[a] = round(sum(vals) / len(vals), 2)
+    return {"count": len(rows), "average": round(sum(r["rating"] for r in rows) / len(rows), 2), "aspects": aspects}
+
+
+# ---- several projects per student, with a limit ----------------------------------------------------------------
+def max_projects():
+    """Projects one student may keep: 3 by default. Set PMAI_MAX_PROJECTS to 4 (in Streamlit Secrets) to allow four."""
+    try:
+        return max(1, min(4, int(os.environ.get("PMAI_MAX_PROJECTS", "3"))))
+    except ValueError:
+        return 3
+
+
+def _pkey(idea):
+    return str((idea or {}).get("title") or "").strip()
+
+
+def _now():
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def adopt_current_project(student_id):
+    """A student who chose a project before this list existed: put that project in the list so it is never lost."""
+    st_ = get_student(student_id)
+    if not st_ or not st_.get("idea") or not _pkey(st_["idea"]):
+        return
+    with closing(connect()) as con, con:
+        if not con.execute("SELECT 1 FROM projects WHERE student_id = ? AND plan_key = ?",
+                           (student_id, _pkey(st_["idea"]))).fetchone():
+            con.execute("INSERT INTO projects (student_id, plan_key, branch, domain, idea_json, created_at, updated_at)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (student_id, _pkey(st_["idea"]), st_.get("branch"), st_.get("domain"),
+                         json.dumps(st_["idea"]), _now(), _now()))
+
+
+def list_projects(student_id):
+    adopt_current_project(student_id)
+    with closing(connect()) as con:
+        rows = con.execute("SELECT * FROM projects WHERE student_id = ? ORDER BY id", (student_id,)).fetchall()
+    cur = (get_student(student_id) or {}).get("idea")
+    out = []
+    for r in rows:
+        r = dict(r)
+        r["idea"] = json.loads(r.pop("idea_json"))
+        r["current"] = bool(cur) and _pkey(cur) == r["plan_key"]
+        out.append(r)
+    return out
+
+
+def can_add_project(student_id, idea=None):
+    """True if the student may start this project: it is already in their list, or the list has room."""
+    projects = list_projects(student_id)
+    if idea is not None and any(p["plan_key"] == _pkey(idea) for p in projects):
+        return True
+    return len(projects) < max_projects()
+
+
+def choose_project(student_id, branch, domain, idea):
+    """Make this the current project and keep it in the list. Returns False (and changes nothing) if the list is full."""
+    if not can_add_project(student_id, idea):
+        return False
+    with closing(connect()) as con, con:
+        if con.execute("SELECT 1 FROM projects WHERE student_id = ? AND plan_key = ?", (student_id, _pkey(idea))).fetchone():
+            con.execute("UPDATE projects SET updated_at = ? WHERE student_id = ? AND plan_key = ?", (_now(), student_id, _pkey(idea)))
+        else:
+            con.execute("INSERT INTO projects (student_id, plan_key, branch, domain, idea_json, created_at, updated_at)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?)", (student_id, _pkey(idea), branch, domain, json.dumps(idea), _now(), _now()))
+        con.execute("UPDATE students SET branch = ?, domain = ?, idea_json = ? WHERE id = ?",
+                    (branch, domain, json.dumps(idea), student_id))
+    return True
+
+
+def switch_project(student_id, project_id):
+    with closing(connect()) as con:
+        r = con.execute("SELECT * FROM projects WHERE id = ? AND student_id = ?", (project_id, student_id)).fetchone()
+    if not r:
+        return False
+    return choose_project(student_id, r["branch"], r["domain"], json.loads(r["idea_json"]))
+
+
+def project_progress(student_id, plan_key):
+    """Small numbers that show how far a project has got: build sections written, proofs submitted, documents made."""
+    with closing(connect()) as con:
+        sections = con.execute("SELECT COUNT(*) AS n FROM plan_sections WHERE student_id = ? AND plan_key = ?",
+                               (student_id, plan_key)).fetchone()["n"]
+        proofs = con.execute("SELECT COUNT(*) AS n FROM evidence WHERE student_id = ? AND plan_key = ? AND complete = 1",
+                             (student_id, plan_key)).fetchone()["n"]
+        docs = {r["kind"] for r in con.execute("SELECT kind FROM documents WHERE student_id = ? AND doc_key = ?",
+                                               (student_id, plan_key)).fetchall()}
+        has_plan = con.execute("SELECT 1 FROM plans WHERE student_id = ? AND plan_key = ?", (student_id, plan_key)).fetchone()
+    return {"plan": bool(has_plan), "sections": sections, "proofs": proofs,
+            "paper": "paper" in docs, "book": "book" in docs}
+
+
+def delete_project(student_id, project_id):
+    """Delete a project and everything saved for it (plan, sections, proofs, notes, paper, book). Foundations and test
+    scores belong to the domain, not the project, and are kept. If it was the current project, the student has none until
+    they open or choose another."""
+    with closing(connect()) as con, con:
+        r = con.execute("SELECT * FROM projects WHERE id = ? AND student_id = ?", (project_id, student_id)).fetchone()
+        if not r:
+            return False
+        key = r["plan_key"]
+        for table in ("plans", "plan_sections", "evidence", "build_log"):
+            con.execute(f"DELETE FROM {table} WHERE student_id = ? AND plan_key = ?", (student_id, key))
+        con.execute("DELETE FROM documents WHERE student_id = ? AND doc_key = ?", (student_id, key))
+        con.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+        cur = con.execute("SELECT idea_json FROM students WHERE id = ?", (student_id,)).fetchone()
+        if cur and cur["idea_json"] and _pkey(json.loads(cur["idea_json"])) == key:
+            con.execute("UPDATE students SET idea_json = NULL WHERE id = ?", (student_id,))
+    return True

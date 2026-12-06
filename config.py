@@ -57,6 +57,19 @@ def _load_api_key():
         key = _read_key_file("api_key.txt")
         if key:
             os.environ["ANTHROPIC_API_KEY"] = key
+    _load_hosting_secrets()
+
+
+def _load_hosting_secrets():
+    """On Streamlit Community Cloud the keys are typed into the app's Secrets box. Copy them into the environment so the rest
+    of the app finds them the same way as on your own computer. Does nothing when there are no secrets."""
+    try:
+        import streamlit as st
+        for name in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "PMAI_ADMIN_PASSWORD", "DATABASE_URL", "PMAI_MAX_PROJECTS"):
+            if not os.environ.get(name) and name in st.secrets:
+                os.environ[name] = str(st.secrets[name]).strip()
+    except Exception:
+        pass
 
 
 _load_api_key()

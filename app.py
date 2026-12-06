@@ -180,12 +180,14 @@ def _browser_cookie():
 
 def restore_login():
     """After a refresh Streamlit forgets the session. If the browser still holds a valid sign-in cookie, sign in again."""
-    if S.get("student") is not None or S.get("restore_tried"):
+    if S.get("student") is not None or (S.get("restore_tries") or 0) >= 3:
         return
-    S.restore_tried = True
+    # The browser may not have sent its cookie on the very first run after a reboot, so try on the first three runs
+    S.restore_tries = (S.get("restore_tries") or 0) + 1
     token = _browser_cookie()
     student = db.student_for_login_session(token)
     if student:
+        db.extend_login_session(token)
         S.cookie_token = token          # keep it, so the cookie and address are set again on this run
         S.student = student
         S.view = "home" if student.get("idea") else "ideas"
@@ -367,6 +369,9 @@ def consent_view():
 def privacy_view():
     heading("Privacy and data", level=1)
     st.markdown(PRIVACY_NOTICE)
+    st.caption("Where your data is kept: " + ("in this app's permanent online database, so it stays after the app restarts."
+                                              if db.storage_kind() == "online" else
+                                              "in the pmai.db file on the computer or server that runs this app."))
     st.subheader("Download your data")
     data = db.export_student_data(S.student["id"])
     st.download_button("Download everything stored about me (JSON)", json.dumps(data, indent=2, default=str),
@@ -416,33 +421,171 @@ def _plan_software(items):
                 st.link_button("Open the official page", t["url"], key=f"swp_{n}_{i}")
 
 
+def _after_project_change():
+    refresh_student()
+    for k in RESET_KEYS:
+        S[k] = None
+
+
+def projects_view():
+    student = S.student
+    heading("My projects", level=1)
+    projects = db.list_projects(student["id"])
+    st.write(f"You can keep up to **{db.max_projects()}** projects. You have **{len(projects)}**. "
+             "Switching never loses work: each project keeps its own plan, build sections, proofs, paper and book.")
+    if not projects:
+        st.info("No projects yet. Choose an idea in Project ideas.")
+    for p in projects:
+        idea, prog = p["idea"], db.project_progress(student["id"], p["plan_key"])
+        with st.container(border=True):
+            st.markdown(f"**{idea.get('title', 'Untitled')}**" + ("  (current project)" if p["current"] else ""))
+            st.caption(f"{p.get('branch') or ''}, {p.get('domain') or ''}  |  {categories.tag_line(idea)}  |  started {str(p['created_at'])[:10]}")
+            bits = [("Plan made" if prog["plan"] else "Plan not made yet"), f"{prog['sections']} build section(s) opened",
+                    f"{prog['proofs']} proof(s) submitted"]
+            if prog["paper"]:
+                bits.append("paper written")
+            if prog["book"]:
+                bits.append("book written")
+            st.write(", ".join(bits) + ".")
+            c1, c2 = st.columns(2)
+            if not p["current"] and c1.button("Open this project", key=f"openp_{p['id']}", type="primary"):
+                db.switch_project(student["id"], p["id"])
+                _after_project_change()
+                go("home")
+            if p["current"] and c1.button("Continue this project", key=f"contp_{p['id']}", type="primary"):
+                go("home")
+            with c2.popover("Delete this project", icon=":material/delete:"):
+                st.warning("This permanently deletes this project's plan, build sections, proofs, paper and book. "
+                           "Your foundation topics and test scores are kept. It cannot be undone.")
+                sure = st.checkbox("Yes, delete it", key=f"surep_{p['id']}")
+                if st.button("Delete now", key=f"delp_{p['id']}", disabled=not sure):
+                    db.delete_project(student["id"], p["id"])
+                    _after_project_change()
+                    S.view = "projects"
+                    st.rerun()
+    if len(projects) < db.max_projects():
+        if st.button("Start a new project", key="newproj", icon=":material/add:"):
+            go("ideas")
+    else:
+        st.caption("You are at the limit. Delete a project to start another.")
+
+
+def _hw_cards(ids, prefix, expand_first=False):
+    import hardware_guide as hw
+    for k, i in enumerate(ids):
+        h = hw.HW[i]
+        with st.expander(f"{h['name']}: {h['what']}", expanded=expand_first and k == 0):
+            for n, step in enumerate(h["steps"], 1):
+                st.write(f"{n}. {step}")
+            st.markdown("**Test it**")
+            code_words = ("void ", "#include", "import ", "module ", "HAL_", "AT+")
+            if any(w in h["test"] for w in code_words):
+                lang = "python" if "import " in h["test"] and "#include" not in h["test"] else "cpp"
+                st.code(h["test"], language=lang)
+            else:
+                st.write(h["test"])
+            st.success(f"You should see: {h['expect']}")
+            st.warning(f"If it fails: {h['fails']}")
+            if h["safety"]:
+                st.error(f"Safety: {h['safety']}")
+
+
 def tools_view():
-    import toolguide
-    heading("Software tools", level=1)
-    st.write("Install only what your project needs. Start with the first group, then the tools for your branch and domain. "
-             "Every link goes to the tool's official site. Steps are for Windows; the page says when Linux is needed.")
+    import toolguide, labguide
+    import hardware_guide as hw
+    heading("Learning environment, software and hardware", level=1)
+    st.write("Set up in this order: your computer, then software, then hardware. Each step says what to do, what you should see, "
+             "and what to try if it does not work. Take a screenshot at each check and keep it as proof.")
     branches = list(BRANCHES.keys())
     my_branch = S.student.get("branch")
     b = st.selectbox("Branch", branches, index=branches.index(my_branch) if my_branch in branches else 0, key="tools_branch")
     domains = BRANCHES[b]
     my_domain = S.student.get("domain")
     d = st.selectbox("Domain", domains, index=domains.index(my_domain) if my_domain in domains else 0, key="tools_domain")
-    first, second, third = toolguide.plan_for(b, d)
-    st.subheader("1. For everyone")
-    _tool_cards(first, "tg1")
-    st.subheader(f"2. For {b}")
-    _tool_cards(second, "tg2")
-    st.subheader(f"3. For {d}")
-    _tool_cards(third, "tg3")
-    st.subheader("Check that it works")
-    st.caption("Open PowerShell and run these. Each one should print a version number.")
-    st.code("\n".join(toolguide.CHECK_COMMANDS), language="powershell")
-    st.subheader("Tips")
-    for tip in toolguide.TIPS:
-        st.write(f"- {tip}")
-    st.download_button("Download this list (text file)", toolguide.as_text(b, d), file_name="software_to_install.txt",
+    plan = (S.get("plan") if (b, d) == (my_branch, my_domain) else None) or None
+    t_lab, t_soft, t_hard, t_check = st.tabs(["1. Lab 0: your computer", "2. Software", "3. Hardware", "4. Check my setup"])
+    with t_lab:
+        st.subheader("Set up your learning environment")
+        for n, (title, detail, cmd) in enumerate(labguide.COMPUTER_STEPS, 1):
+            with st.expander(f"Step {n}. {title}", expanded=n == 1):
+                st.write(detail)
+                if cmd:
+                    st.code(cmd, language="powershell")
+        st.subheader("Your checklist")
+        for n, (title, detail) in enumerate(labguide.learning_path(b, d, plan), 1):
+            st.checkbox(f"{title}", key=f"lab0_{n}", help=detail)
+    with t_soft:
+        st.write("Install only what your project needs. Start with the first group. Every link goes to the tool's official site.")
+        first, second, third = toolguide.plan_for(b, d)
+        st.subheader("For everyone")
+        _tool_cards(first, "tg1")
+        st.subheader(f"For {b}")
+        _tool_cards(second, "tg2")
+        st.subheader(f"For {d}")
+        _tool_cards(third, "tg3")
+        st.subheader("Check that it works")
+        st.caption("Open PowerShell and run these. Each one should print a version number.")
+        st.code("\n".join(toolguide.CHECK_COMMANDS), language="powershell")
+        for tip in toolguide.TIPS:
+            st.write(f"- {tip}")
+    with t_hard:
+        ids = labguide.hardware_ids(b, d, plan)
+        if not ids:
+            st.info(f"{d} projects usually need only a computer, so there is no hardware to set up. "
+                    "If your plan uses a board or sensor, pick it below.")
+        else:
+            st.write("Your own parts list is used when you have a plan. Work from the top: basics first, then boards, then sensors.")
+            for x in labguide.HARDWARE_COMMON:
+                st.write(f"- {x}")
+            _hw_cards(ids, "hw", expand_first=True)
+        others = [k for k in hw.HW if k not in ids]
+        if others:
+            pick = st.multiselect("Add other parts you use", others, format_func=lambda k: hw.HW[k]["name"], key="hw_more")
+            _hw_cards(pick, "hwx")
+        st.subheader("Safety rules")
+        for x in labguide.SAFETY:
+            st.write(f"- {x}")
+    with t_check:
+        st.write("Download this small file, save it in your project folder, and run it in PowerShell. "
+                 "It only reads version numbers and lists what is installed and what is missing.")
+        st.download_button("Download check_my_setup.py", labguide.check_script(b, d, plan), file_name="check_my_setup.py",
+                           mime="text/x-python", key="dl_check")
+        st.code("python check_my_setup.py", language="powershell")
+    st.download_button("Download the whole guide (text file)", labguide.as_text(b, d, plan), file_name="lab0_setup_guide.txt",
                        mime="text/plain", key="dl_tools")
     st.caption("Links could not all be re-checked after publishing. If a page has moved, search the tool's name on the vendor's site.")
+
+
+FEEDBACK_ASK = ("Help us improve Ideopal", "It takes one minute. Your answers go to the team that builds Ideopal.")
+
+
+def feedback_form(key, student_id=None):
+    """The feedback form, used by signed-in users and by visitors on the sign-in page."""
+    with st.form(f"fb_{key}", clear_on_submit=True):
+        role = st.radio("I am a", db.FEEDBACK_ROLES, horizontal=True, key=f"fb_role_{key}")
+        overall = st.slider("How do you feel about Ideopal overall? (1 = poor, 5 = excellent)", 1, 5, 4, key=f"fb_all_{key}")
+        ratings = {a: st.slider(a, 1, 5, 4, key=f"fb_{key}_{n}") for n, a in enumerate(db.FEEDBACK_ASPECTS)}
+        liked = st.text_area("What did you like?", key=f"fb_like_{key}", max_chars=1500)
+        improve = st.text_area("What was confusing or did not work?", key=f"fb_imp_{key}", max_chars=1500)
+        suggestion = st.text_area("Your suggestions: what should we add or change?", key=f"fb_sug_{key}", max_chars=2000)
+        sent = st.form_submit_button("Send feedback")
+    if sent:
+        if not (liked.strip() or improve.strip() or suggestion.strip()) and overall == 4 and all(v == 4 for v in ratings.values()):
+            st.info("Change a rating or write a line, then send.")
+        else:
+            db.add_feedback(student_id, role, overall, ratings, liked, improve, suggestion, S.get("view") or "")
+            st.success("Thank you. Your feedback was saved.")
+
+
+def feedback_view():
+    heading("Your feedback", level=1)
+    st.write("Tell us how Ideopal feels to use and what to improve. Students, teachers and other visitors can all answer.")
+    feedback_form("main", S.student["id"])
+
+
+def guest_feedback():
+    with st.expander("Give feedback without logging in"):
+        feedback_form("guest", None)
 
 
 # ---------------------------------------------------------------------------
@@ -657,11 +800,13 @@ def idea_card(i, idea, branch, domain, number=None):
         st.download_button("Download this idea (PDF)", ideapdf.ideas_pdf([idea], student, domain, branch),
                            file_name=f"{student['roll_no']}_idea_{i + 1}.pdf", mime="application/pdf", key=f"pdf_{i}")
         if st.button("Choose this project to build it", key=f"choose_{i}", type="primary"):
-            db.save_choice(student["id"], branch, domain, idea)
-            refresh_student()
-            S.syllabus = None
-            S.plan = S.section_guide = S.section_test = None
-            go("home")
+            if not db.choose_project(student["id"], branch, domain, idea):
+                st.error(f"You already have {db.max_projects()} projects, which is the limit. Delete one in My projects to make room.")
+            else:
+                refresh_student()
+                S.syllabus = None
+                S.plan = S.section_guide = S.section_test = None
+                go("home")
 
 
 def ideas_view():
@@ -779,6 +924,11 @@ def topics_view():
     student = S.student
     heading("Domain foundations", level=1)
     st.write(f"**Domain:** {student['domain']}  |  **Project:** {student['idea']['title']}")
+    with st.container(border=True):
+        st.markdown("**Set up your learning environment first**")
+        st.write("Before the topics, get your computer, software and hardware ready. The steps are in order, with a test and a fix for every step.")
+        if st.button("Open the setup guide", key="topics_setup"):
+            go("tools")
     syllabus = load_syllabus()
     if S.syllabus_mode == "demo":
         st.warning("Demo mode: no API key found, so these are sample topics, lessons and tests.")
@@ -1324,6 +1474,12 @@ def _install_first(section, guide):
                      " ".join(i["name"] for i in own)])
     named = " ".join(i["name"].lower() for i in own)
     extra = [i for i in toolguide.match(text, limit=6) if toolguide.TOOLS[i]["name"].lower().split(" (")[0] not in named][:4]
+    import hardware_guide as hw
+    hw_ids = hw.match(text + " " + str(section.get("title", "")) + " " + str(section.get("goal", "")), limit=3)
+    if hw_ids:
+        st.subheader("Set up your hardware first")
+        st.caption("Skip any part you already tested. Do the short test before you write the project code.")
+        _hw_cards(hw_ids, f"sec{section['id']}")
     if not own and not extra:
         return
     st.subheader("Install these first")
@@ -2002,7 +2158,30 @@ def staff_view():
     if not S.get("staff_ok"):
         go("home")
     heading("Staff page", level=1)
-    t_reports, t_attempts = st.tabs(["Question reports", "Recent attempts and violations"])
+    t_reports, t_attempts, t_feedback = st.tabs(["Question reports", "Recent attempts and violations", "Feedback"])
+    with t_feedback:
+        summ = db.feedback_summary()
+        if not summ["count"]:
+            st.info("No feedback yet.")
+        else:
+            c1, c2 = st.columns(2)
+            c1.metric("Responses", summ["count"])
+            c2.metric("Average overall (out of 5)", summ["average"])
+            if summ["aspects"]:
+                st.bar_chart(summ["aspects"])
+            rows = db.list_feedback(500)
+            st.dataframe([{"When": r["created_at"], "Who": f"{r.get('name') or 'Visitor'} {r.get('roll_no') or ''}".strip(),
+                           "Role": r["role"], "Overall": r["rating"], "Liked": r["liked"], "Problems": r["improve"],
+                           "Suggestions": r["suggestion"]} for r in rows], hide_index=True)
+            import csv, io
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            w.writerow(["when", "who", "role", "overall", *db.FEEDBACK_ASPECTS, "liked", "problems", "suggestions"])
+            for r in rows:
+                w.writerow([r["created_at"], r.get("name") or "Visitor", r["role"], r["rating"],
+                            *[r["ratings"].get(a, "") for a in db.FEEDBACK_ASPECTS], r["liked"], r["improve"], r["suggestion"]])
+            st.download_button("Download feedback (CSV)", buf.getvalue(), file_name="ideopal_feedback.csv", mime="text/csv",
+                               key="dl_feedback")
     with t_reports:
         reports_open = db.open_reports()
         if not reports_open:
@@ -2044,6 +2223,8 @@ restore_login()
 cookie_script()
 if S.student is None:
     sign_in_view()
+    if S.get("auth_step", "intro") != "intro":
+        guest_feedback()
     st.stop()
 
 if not db.has_consent(S.student):
@@ -2082,7 +2263,7 @@ def invigilator_panel():
 NAV_FOR_VIEW = {"home": "nav_home", "ideas": "nav_ideas", "topics": "nav_topics", "lesson": "nav_topics",
                 "test": "nav_topics", "result": "nav_topics", "plan": "nav_plan", "section": "nav_plan",
                 "stest": "nav_plan", "sresult": "nav_plan", "final": "nav_final", "prep": "nav_prep",
-                "team": "nav_team", "privacy": "nav_privacy", "tools": "nav_tools"}
+                "team": "nav_team", "privacy": "nav_privacy", "tools": "nav_tools", "feedback": "nav_feedback", "projects": "nav_projects"}
 active = NAV_FOR_VIEW.get(S.view)
 if active and not S.get(f"exam_in_progress"):
     st.markdown(f"<style>[data-testid='stSidebar'] .st-key-{active} button{{background:var(--accent_soft);"
@@ -2099,6 +2280,8 @@ with st.sidebar:
     has_idea = bool(S.student.get("idea"))
     if st.button("Home", key="nav_home", icon=":material/home:"):
         go("home")
+    if st.button("My projects", key="nav_projects", icon=":material/folder:"):
+        go("projects")
     if st.button("Project ideas", key="nav_ideas", icon=":material/lightbulb:"):
         go("ideas")
     if st.button("Foundations", key="nav_topics", disabled=not has_idea, icon=":material/school:"):
@@ -2110,12 +2293,14 @@ with st.sidebar:
         go("final")
     if st.button("Reviews and viva", key="nav_prep", disabled=not has_idea, icon=":material/slideshow:"):
         go("prep")
-    if st.button("Software tools", key="nav_tools", icon=":material/download:"):
+    if st.button("Set up: software and hardware", key="nav_tools", icon=":material/download:"):
         go("tools")
     if st.button("Team", key="nav_team", icon=":material/groups:"):
         go("team")
     if st.button("Privacy and data", key="nav_privacy", icon=":material/shield:"):
         go("privacy")
+    if st.button("Give feedback", key="nav_feedback", icon=":material/rate_review:"):
+        go("feedback")
     st.divider()
     st.selectbox("Video language", diagrams.LANGUAGES, key="video_lang")
     if not llm.has_key():
@@ -2129,4 +2314,4 @@ with st.sidebar:
 {"home": home_view, "ideas": ideas_view, "topics": topics_view, "lesson": lesson_view,
  "test": test_view, "result": result_view, "plan": plan_view, "section": section_view,
  "stest": section_test_view, "sresult": section_result_view, "final": final_view, "prep": prep_view,
- "team": team_view, "privacy": privacy_view, "tools": tools_view, "staff": staff_view}[S.view]()
+ "team": team_view, "privacy": privacy_view, "tools": tools_view, "feedback": feedback_view, "projects": projects_view, "staff": staff_view}[S.view]()

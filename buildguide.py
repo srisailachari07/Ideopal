@@ -279,12 +279,12 @@ Rules:
   the environment" or "configure the database" without the exact clicks or commands. Name the real folder, window and menu.
 - install: EVERY software tool, library, driver or board support package that this section needs and that an earlier section
   did not already install (the first section installs the basics: for example Python, VS Code, Git, a project folder and a
-  virtual environment). For each one give: name; why (one short sentence: what it is used for here); steps (4 to 8 numbered
+  virtual environment). For each one give: name; why (one short sentence: what it is used for here); steps (3 to 6 numbered
   actions for Windows, starting with the official download page by NAME of the site, then each click: which installer, which
   options to tick such as "Add Python to PATH", which button to press, and when to restart); check (the exact command or action
   that proves it works, for example "python --version"); expected (the exact output, for example "Python 3.12.x"); if_fails (the
   most common error and its fix). Leave install empty only if the section really needs nothing new.
-- steps: 8 to 16 numbered actions in the exact order to do them, so small that a first-year student can follow each one.
+- steps: 8 to 14 numbered actions in the exact order to do them, so small that a first-year student can follow each one.
   Each step has:
   do (the action in one sentence), where (the window or app to be in: for example "PowerShell", "VS Code terminal",
   "Arduino IDE", "your browser", "File Explorer"), command (the exact text to type or paste, or empty if the step is clicking or

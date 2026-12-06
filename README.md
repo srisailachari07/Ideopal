@@ -56,3 +56,7 @@ python -m pytest -q
 ## Privacy
 
 Student data stays in a local SQLite file (`pmai.db`) that is never uploaded to GitHub.
+
+## Keep student data after restarts
+
+See [ONLINE_DATABASE.md](ONLINE_DATABASE.md) to use a free online Postgres database (Neon or Supabase) on the hosted app.

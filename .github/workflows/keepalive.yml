@@ -1,0 +1,44 @@
+name: keep-ideopal-awake
+
+# Streamlit Community Cloud puts an app to sleep after about 12 hours without a visitor.
+# This opens the app in a real browser every 6 hours so it stays awake, and presses the wake-up button if the app is asleep.
+# Set APP_URL under GitHub: Settings > Secrets and variables > Actions > Variables (name: APP_URL).
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install playwright && playwright install --with-deps chromium
+      - name: Visit the app
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          from playwright.sync_api import sync_playwright
+          url = os.environ.get("APP_URL")
+          if not url:
+              sys.exit("Set the APP_URL variable first")
+          with sync_playwright() as p:
+              b = p.chromium.launch()
+              page = b.new_page()
+              page.goto(url, timeout=120000)
+              page.wait_for_timeout(8000)
+              for f in [page] + page.frames:
+                  btn = f.get_by_role("button", name="Yes, get this app back up!")
+                  if btn.count():
+                      btn.first.click()
+                      page.wait_for_timeout(60000)
+                      print("App was asleep: wake-up button pressed")
+                      break
+              else:
+                  print("App was awake")
+              b.close()
+          PY

@@ -18,6 +18,14 @@ def fresh_db(tmp_path, monkeypatch):
     import config
     import db
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    test_url = os.environ.get("TEST_DATABASE_URL")             # run the whole suite on Postgres: TEST_DATABASE_URL=... pytest
+    if test_url:
+        import psycopg
+        with psycopg.connect(test_url, autocommit=True) as wipe:          # a throw-away database: empty it first
+            wipe.execute("DROP SCHEMA public CASCADE")
+            wipe.execute("CREATE SCHEMA public")
+        monkeypatch.setenv("DATABASE_URL", test_url)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     db.init_db()

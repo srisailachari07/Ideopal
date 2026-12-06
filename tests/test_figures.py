@@ -193,3 +193,45 @@ def test_best_scores_per_section():
     db.save_attempt(sid, "build:x", 1, [], [], 60, False)
     db.save_attempt(sid, "build:x", 1, [], [], 85, True)
     assert db.best_scores(sid, "build:x") == {1: 85}
+
+
+def test_thinking_is_switched_off_and_retried_without_if_refused(monkeypatch):
+    import json
+    import urllib.error
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    sent = []
+
+    class Reply:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b'{"candidates": []}'
+
+    def fake_urlopen(request, timeout=0):
+        sent.append(json.loads(request.data)["generationConfig"].get("thinkingConfig"))
+        if len(sent) == 1:
+            raise urllib.error.HTTPError("u", 400, "bad", {}, None)
+        return Reply()
+    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
+    llm._gemini_call("m", "s", "u", 9000)
+    assert sent == [{"thinkingBudget": 0}, None]
+
+
+def test_sqlite_statements_are_rewritten_for_postgres():
+    import pgcompat
+    t = pgcompat.translate
+    assert t("SELECT * FROM students WHERE id = ?") == "SELECT * FROM students WHERE id = %s"
+    up = t("INSERT OR REPLACE INTO documents (student_id, kind, doc_key, data_json, updated_at) VALUES (?, ?, ?, ?, ?)")
+    assert up.startswith("INSERT INTO documents") and "ON CONFLICT (student_id, kind, doc_key) DO UPDATE SET data_json = EXCLUDED.data_json" in up
+    assert t("INSERT OR IGNORE INTO blocked_questions (qhash) VALUES (?)").endswith("ON CONFLICT DO NOTHING")
+    assert t("INSERT INTO attempts (a) VALUES (?)").endswith("RETURNING id")
+    assert "SERIAL PRIMARY KEY" in t("id INTEGER PRIMARY KEY AUTOINCREMENT") and "BYTEA" in t("data BLOB")
+    assert "information_schema.columns" in t("PRAGMA table_info(students)")
+    assert pgcompat.Row({"a": 1, "b": 2})[1] == 2
+
+
+def test_online_database_is_used_only_when_a_url_is_set(monkeypatch):
+    import db
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert db.storage_kind() == "file"
+    monkeypatch.setenv("DATABASE_URL", "postgresql://x")
+    assert db.storage_kind() == "online"

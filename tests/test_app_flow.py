@@ -154,3 +154,29 @@ def test_locked_topic_cannot_be_opened_by_force():
     at.session_state["view"] = "lesson"
     at = at.run()
     assert at.session_state["view"] == "topics"
+
+
+def test_setup_and_feedback_pages_render():
+    at = new_app()
+    at = sign_in_and_choose(at)
+    at = click(at, key="nav_tools")
+    assert not at.exception
+    assert any("Lab 0" in t.label for t in at.tabs)
+    assert at.get("download_button")
+    at = click(at, key="nav_feedback")
+    assert not at.exception
+    assert at.get("form_submit_button")
+
+
+def test_my_projects_page_and_delete():
+    at = new_app()
+    at = sign_in_and_choose(at)
+    at = click(at, key="nav_projects")
+    assert not at.exception
+    assert any("(current project)" in m.value for m in at.markdown)
+    pid = [b.key for b in at.button if b.key and b.key.startswith("delp_")][0]
+    at.checkbox(key=pid.replace("delp_", "surep_")).check().run()
+    at = click(at, key=pid)
+    assert not at.exception
+    at = click(at, key="nav_home")
+    assert not at.exception, at.exception
