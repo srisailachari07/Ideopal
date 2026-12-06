@@ -612,6 +612,10 @@ def adopt_old_foundations():
     student = S.get("student")
     if not student or not student.get("idea") or not student.get("domain"):
         return
+    done_key = (student["id"], student["domain"], (student["idea"] or {}).get("title"))
+    if S.get("adopt_done") == done_key:
+        return                      # already checked for this project in this session: saves database trips on every click
+    S.adopt_done = done_key
     old = categories.foundation_domain(student["domain"], {"category": student["idea"].get("category")})
     new = fdomain(student)
     if old != new:
@@ -736,7 +740,7 @@ def _live_rows(plan):
 
 
 def run_ideas(branch, domain, skills, budget, num_ideas, use_web, add_more=False, style="", refresh=False,
-              category="major", year=""):
+              category="major", year="", topic=""):
     """Run the idea writer in a helper thread, so the page can show a live timer and the current step."""
     import threading
     box = {"stage": "Starting", "done": 0, "info": {}}
@@ -747,7 +751,7 @@ def run_ideas(branch, domain, skills, budget, num_ideas, use_web, add_more=False
         try:
             box["result"] = agent.generate_ideas(
                 branch, domain, skills, budget, num_ideas, use_web=use_web, info=box["info"], avoid_titles=avoid,
-                style=style, category=category, year=year, progress=lambda done, want: box.update(done=done),
+                style=style, category=category, year=year, topic=topic, progress=lambda done, want: box.update(done=done),
                 status=lambda text: box.update(stage=text))
         except Exception as error:
             box["error"] = error
@@ -851,6 +855,13 @@ def ideas_view():
         st.markdown('<div class="pm-step">Step 3</div>', unsafe_allow_html=True)
         domain = st.selectbox("Your domain", domains, index=default_domain)
 
+    st.markdown('<div class="pm-step">Search</div>', unsafe_allow_html=True)
+    s1, s2 = st.columns([3, 1], vertical_alignment="bottom")
+    topic = s1.text_input(f"Search for a project in {domain}", key="idea_topic", max_chars=80,
+                          placeholder="for example: low power, voltage droop, clock gating, UART")
+    searched = s2.button("Search projects", key="search_ideas", icon=":material/search:")
+    topic = (topic or "").strip()
+
     kind, budget_choices, budget_default = budgets.budget_options(branch, domain, category)
     c3, c4 = st.columns(2)
     with c3:
@@ -866,8 +877,12 @@ def ideas_view():
         use_web = st.checkbox("Also search the web (research papers and GitHub) for recent projects", value=True)
         skills = st.text_input("Optional: your skills (for example Python, Arduino, MATLAB)")
 
+    if searched and not topic:
+        st.warning("Type a topic to search for, for example: low power.")
+    if searched and topic:
+        run_ideas(branch, domain, skills, budget, num_ideas, use_web, style=style, category=category, year=year, topic=topic)
     if st.button("Suggest new project ideas", type="primary"):
-        run_ideas(branch, domain, skills, budget, num_ideas, use_web, style=style, category=category, year=year)
+        run_ideas(branch, domain, skills, budget, num_ideas, use_web, style=style, category=category, year=year, topic=topic)
 
     info = S.ideas_info or {}
     if S.ideas and use_web and info.get("web_used") == "arxiv/github":
@@ -877,7 +892,7 @@ def ideas_view():
                 + (f" Reason: {info['web_error']}" if info.get("web_error") else ""))
     if S.ideas:
         st.divider()
-        heading(f"Your ideas ({len(S.ideas)})")
+        heading(f"Your ideas ({len(S.ideas)})" + (f" for \"{topic}\"" if searched and topic else ""))
         counts = {lvl: sum(1 for x in S.ideas if x.get("difficulty") == lvl) for lvl in ("Hard", "Medium", "Easy")}
         level_labels = [f"All ({len(S.ideas)})"] + [f"{lvl} ({counts[lvl]})" for lvl in ("Hard", "Medium", "Easy")]
         shown_level = st.radio("Show", level_labels, horizontal=True, key="idea_level").split(" ")[0]
@@ -898,11 +913,11 @@ def ideas_view():
         c_more, c_new = st.columns(2)
         if c_more.button(f"Add {min(num_ideas, 6)} more ideas to this list"):
             if run_ideas(branch, domain, skills, budget, min(num_ideas, 6), use_web, add_more=True, style=style,
-                         category=category, year=year):
+                         category=category, year=year, topic=topic):
                 st.rerun()
         if c_new.button("Refresh: get a new set of ideas", key="refresh_ideas", type="primary"):
             if run_ideas(branch, domain, skills, budget, num_ideas, use_web, refresh=True, style=style,
-                         category=category, year=year):
+                         category=category, year=year, topic=topic):
                 st.rerun()
         if info.get("sources"):
             with st.expander(f"Web pages used for these ideas ({len(info['sources'])})"):

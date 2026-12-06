@@ -180,3 +180,13 @@ def test_my_projects_page_and_delete():
     assert not at.exception
     at = click(at, key="nav_home")
     assert not at.exception, at.exception
+
+
+def test_project_search_box_runs_in_demo_mode():
+    at = new_app()
+    at = register(at)
+    at = click(at, key="search_ideas")
+    assert any("Type a topic" in w.value for w in at.warning)
+    at.text_input(key="idea_topic").input("low power").run()
+    at = click(at, key="search_ideas")
+    assert not at.exception and at.session_state["ideas"]

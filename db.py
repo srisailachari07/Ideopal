@@ -49,7 +49,23 @@ def connect():
     return con
 
 
+_READY = set()
+
+
 def init_db():
+    """Make the tables. On the online database each statement is a trip across the internet, so after it has been done once
+    in this running app it is skipped (this was making every click take many seconds)."""
+    url = database_url()
+    if url:
+        if url in _READY:
+            return
+        _make_tables()
+        _READY.add(url)
+        return
+    _make_tables()
+
+
+def _make_tables():
     with closing(connect()) as con, con:
         con.executescript("""
         CREATE TABLE IF NOT EXISTS students (

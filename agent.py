@@ -64,7 +64,7 @@ def style_line(style):
     return f"Idea style: {note}" if note else ""
 
 
-def build_user_message(branch, domain, skills, budget, num_ideas, notes="", avoid=None, style="", category="major", year=""):
+def build_user_message(branch, domain, skills, budget, num_ideas, notes="", avoid=None, style="", category="major", year="", topic=""):
     """Turn the student's choices into the message we send to the model."""
     research_part = ""
     if notes:
@@ -74,7 +74,11 @@ def build_user_message(branch, domain, skills, budget, num_ideas, notes="", avoi
     avoid_part = ""
     if avoid:
         avoid_part = "Do not repeat or closely copy these titles that were already suggested:\n- " + "\n- ".join(avoid) + "\n\n"
-    return research_part + avoid_part + (
+    topic_part = ""
+    if topic:
+        topic_part = (f"The student searched for projects about: {topic}\n"
+                      f"Every idea must be clearly about this topic, inside the domain below. Do not drift to other topics.\n\n")
+    return research_part + avoid_part + topic_part + (
         f"{categories.idea_rules(category, year)}\n\n"
         f"Branch: {branch}\n"
         f"Domain: {domain}\n"
@@ -142,7 +146,7 @@ def validate_ideas(data):
 
 def generate_ideas(branch, domain, skills="", budget="", num_ideas=5,
                    model=None, use_web=False, info=None, avoid_titles=None, progress=None, style="", status=None,
-                   category="major", year=""):
+                   category="major", year="", topic=""):
     """Return (ideas, mode). Falls back to demo data without an API key.
 
     use_web=True first searches the web and uses what it finds. Tries Google Search first, then
@@ -163,13 +167,14 @@ def generate_ideas(branch, domain, skills="", budget="", num_ideas=5,
         say("Searching the web for recent projects")
         notes, sources = llm.research(
             f"Find recent (last 2 years) " + ("final-year major" if category == "major" else "small mini") +
-            f" engineering projects, research papers and student innovations in {domain} ({branch}). "
+            f" engineering projects, research papers and student innovations in {domain} ({branch})"
+            + (f", about {topic}" if topic else "") + ". "
             f"List what each one did.", error_out=reasons)
         if notes:
             info.update(sources=sources, web_used="google")
         else:
             say("Trying research papers and GitHub instead")
-            notes, sources, errors = websearch.search(domain)
+            notes, sources, errors = websearch.search(f"{domain} {topic}".strip())
             if notes:
                 info.update(sources=sources, web_used="arxiv/github")
             reasons.extend(errors)
@@ -188,7 +193,7 @@ def generate_ideas(branch, domain, skills="", budget="", num_ideas=5,
         llm.log(f"idea batch {call + 1}: asking for {want} ideas")
         try:
             batch = llm.ask_json(
-                SYSTEM_PROMPT, build_user_message(branch, domain, skills, budget, want, notes, titles, style, category, year),
+                SYSTEM_PROMPT, build_user_message(branch, domain, skills, budget, want, notes, titles, style, category, year, topic),
                 validate_ideas, max_tokens=min(8000, 700 * want + 800))
         except Exception:
             if collected:          # keep the ideas we already have rather than lose everything

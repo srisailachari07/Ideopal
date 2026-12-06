@@ -105,3 +105,20 @@ def test_temporary_storage_detection(monkeypatch):
     assert db.is_temporary() is True
     monkeypatch.setenv("DATABASE_URL", "postgresql://x")
     assert db.is_temporary() is False                      # the permanent database is set
+
+
+def test_topic_search_reaches_the_prompt():
+    import agent
+    msg = agent.build_user_message("ECE", "VLSI Design and Verification", "", "", 3, topic="clock gating")
+    assert "clock gating" in msg and "searched for projects about" in msg
+    assert "searched for" not in agent.build_user_message("ECE", "VLSI Design and Verification", "", "", 3)
+
+
+def test_init_db_runs_once_online(monkeypatch):
+    calls = []
+    monkeypatch.setattr(db, "_make_tables", lambda: calls.append(1))
+    monkeypatch.setattr(db, "database_url", lambda: "postgresql://example/x")
+    db._READY.discard("postgresql://example/x")
+    db.init_db(); db.init_db(); db.init_db()
+    assert len(calls) == 1
+    db._READY.discard("postgresql://example/x")
