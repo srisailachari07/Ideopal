@@ -288,6 +288,14 @@ def intro_view():
     st.markdown('<div class="pm-foot">Ideopal: an AI mentor for B.Tech final-year and mini projects.</div>', unsafe_allow_html=True)
 
 
+def temporary_storage_warning():
+    """Shown to everyone while accounts would be lost on the next restart, so nobody trusts a store that is wiped."""
+    if db.is_temporary():
+        st.error("**Warning: accounts on this site are temporary.** The site is saving data on a disk that is erased every time it "
+                 "restarts or updates, so your account and projects can disappear. The site owner must connect the permanent database "
+                 "(add DATABASE_URL in the app's Secrets, see ONLINE_DATABASE.md). Until then, do not rely on this account.")
+
+
 def sign_in_view():
     """Page 2: log in or create an account, with a short guide to finding your way around."""
     if S.get("auth_step", "intro") == "intro" and not os.environ.get("PMAI_SKIP_INTRO"):
@@ -295,6 +303,7 @@ def sign_in_view():
         return
     st.markdown('<h1 class="pm-sr">Ideopal: log in or create an account</h1>', unsafe_allow_html=True)
     top_bar(show_buttons=False)
+    temporary_storage_warning()
     left, right = st.columns([1.05, 1], gap="large")
     with left:
         st.markdown('<div class="pm-auth-title">Welcome to Ideopal</div>', unsafe_allow_html=True)
@@ -660,6 +669,7 @@ def _fraction(text):
 
 def home_view():
     student = S.student
+    temporary_storage_warning()
     stages, target = journey()
     finished = sum(1 for _, _, d in stages if d)
     next_text = {"ideas": "Choose your project idea to begin.", "topics": "Next: work through your foundation topics.",

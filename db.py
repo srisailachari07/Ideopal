@@ -30,6 +30,16 @@ def storage_kind():
     return "online" if database_url() else "file"
 
 
+def is_temporary():
+    """True when accounts are being kept on a disk that is wiped on restart: a hosted app (Streamlit Community Cloud runs the code
+    from /mount/src) with no DATABASE_URL. Set PMAI_FORCE_TEMPORARY=1 to test this."""
+    if database_url():
+        return False
+    if os.environ.get("PMAI_FORCE_TEMPORARY"):
+        return True
+    return str(config.BASE_DIR).replace("\\", "/").startswith("/mount/src")
+
+
 def connect():
     if database_url():
         import pgcompat

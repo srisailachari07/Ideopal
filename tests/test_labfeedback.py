@@ -95,3 +95,13 @@ def test_project_list_limit_switch_delete():
     assert db.load_document(sid, "book", "Old project") in (None, {}) or not db.load_document(sid, "book", "Old project")
     assert db.load_document(sid, "book", "Second")                       # other project untouched
     assert len(db.list_projects(sid)) == 2 and db.can_add_project(sid)
+
+
+def test_temporary_storage_detection(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("PMAI_FORCE_TEMPORARY", raising=False)
+    assert db.is_temporary() is False                      # a normal computer
+    monkeypatch.setenv("PMAI_FORCE_TEMPORARY", "1")
+    assert db.is_temporary() is True
+    monkeypatch.setenv("DATABASE_URL", "postgresql://x")
+    assert db.is_temporary() is False                      # the permanent database is set
