@@ -209,6 +209,26 @@ def generate_ideas(branch, domain, skills="", budget="", num_ideas=5,
     return tag_ideas(sort_hardest_first(collected[:num_ideas]), category, year), "live"
 
 
+def idea_from_title(branch, domain, title, skills="", budget="", category="major", year=""):
+    """Build ONE full idea card for a title the student already has (for example one copied from an earlier list).
+    The title is kept exactly as given. Returns (idea, mode)."""
+    title = " ".join(str(title).split())
+    if not llm.has_key():
+        idea = {"title": title, "problem": f"Draft for the project \"{title}\". Add an API key to get the full details.",
+                "novelty": "Not written yet.", "key_components": [], "difficulty": "Hard",
+                "estimated_cost_inr": "", "outcome": f"A working result for: {title}", "materials_needed": [],
+                "software_needed": [], "skills_needed": [], "duration_weeks": ""}
+        return tag_ideas([idea], category, year)[0], "demo"
+    message = (f"{categories.idea_rules(category, year)}\n\nBranch: {branch}\nDomain: {domain}\n"
+               f"Student skills: {skills or 'not specified'}\nBudget: {budget or 'not specified'}\n"
+               f"Write exactly ONE project idea for this project title, and keep the title word for word: {title}\n"
+               f"Return JSON in exactly this shape:\n{JSON_SHAPE}")
+    batch = llm.ask_json(SYSTEM_PROMPT, message, validate_ideas, max_tokens=1500)
+    idea = batch[0]
+    idea["title"] = title
+    return tag_ideas([idea], category, year)[0], "live"
+
+
 # ---------------------------------------------------------------------------
 # 3. STRUCTURED OUTPUT - turn the model's text into Python data safely.
 # ---------------------------------------------------------------------------
