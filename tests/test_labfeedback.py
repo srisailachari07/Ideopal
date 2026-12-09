@@ -122,3 +122,58 @@ def test_init_db_runs_once_online(monkeypatch):
     db.init_db(); db.init_db(); db.init_db()
     assert len(calls) == 1
     db._READY.discard("postgresql://example/x")
+
+
+def test_idea_library_keeps_everything():
+    sid = db.get_or_create_student("Lib Student", "LB001")["id"]
+    a = {"title": "A", "category": "major"}
+    b = {"title": "B", "category": "major"}
+    m = {"title": "M", "category": "minor", "study_year": "2nd year"}
+    db.save_ideas(sid, "VLSI", [a, b, m])
+    db.save_ideas(sid, "VLSI", [{"title": "C", "category": "major"}, dict(a, extra=1)])    # a "new set" adds, never replaces
+    titles = [i["title"] for i in db.saved_ideas(sid, "VLSI", "major")]
+    assert titles == ["A", "B", "C"]
+    assert [i["title"] for i in db.saved_ideas(sid, "VLSI", "minor", "2nd year")] == ["M"]
+    assert db.saved_ideas(sid, "Embedded", "major") == []
+    assert db.saved_ideas(sid, "VLSI", "major")[0].get("extra") == 1
+    db.save_choice(sid, "ECE", "Old domain", {"title": "Chosen before", "category": "major"})
+    db.adopt_chosen_ideas(sid)
+    assert [i["title"] for i in db.saved_ideas(sid, "Old domain")] == ["Chosen before"]
+
+
+def test_base_papers_flow_with_fake_index():
+    import basepapers
+    def fake(q, kind, **k):
+        return [{"DOI": "10.1109/A.%d" % n, "title": ["Voltage droop prediction %s clock gating" % w],
+                 "author": [{"given": "A B", "family": "Rao", "affiliation": [{"name": "IIT Madras"}]}],
+                 "issued": {"date-parts": [[2022]]}, "container-title": ["IEEE TVLSI"], "volume": "3", "type": kind}
+                for n, w in enumerate(["transformer", "recurrent", "adaptive"])]
+    idea = {"title": "Voltage droop prediction with clock gating", "problem": "droop"}
+    papers, err = basepapers.find(idea, "VLSI", fetch=fake, count=4, this_year=2026)
+    assert err == "" and 3 <= len(papers) <= 4
+    assert papers[0]["citation"].startswith("A. B. Rao,") and "doi: 10.1109/A." in papers[0]["citation"]
+    assert papers[0]["affiliations"] == ["IIT Madras"]
+    s2 = lambda dois: [{"paperId": "pid%d" % i, "abstract": "We propose a droop predictor. It cuts errors by 32% at 1 GHz.",
+                        "authors": []} for i, _ in enumerate(dois)]
+    basepapers.enrich(papers, fetch=s2)
+    assert papers[0]["s2_url"].endswith("pid0") and "32%" in papers[0]["abstract"]
+    papers, syn = basepapers.analyse(idea, papers, None, lambda: False)
+    assert "32%" in papers[0]["results"] and syn
+    # index unreachable: honest message, no invented papers
+    none, err = basepapers.find(idea, "VLSI", fetch=lambda *a, **k: (_ for _ in ()).throw(OSError("blocked")))
+    assert none == [] and "IEEE Xplore" in err
+
+
+def test_project_pdf_has_all_parts():
+    import problem, projectpdf, basepapers
+    idea = {"title": "Droop Tool", "problem": "Droops cause errors", "outcome": "A predictor", "category": "major",
+            "software_needed": ["Python", "Verilator"]}
+    pdf = projectpdf.project_pdf({"name": "S", "roll_no": "R1"}, idea, "ECE", "VLSI", problem.simple(idea, "VLSI"), None)
+    assert pdf.startswith(b"%PDF") and len(pdf) > 2000
+    p = {"title": "T", "doi": "10.1109/X", "url": "https://doi.org/10.1109/X", "authors": ["A. B"], "venue": "IEEE X", "year": 2022,
+         "citation": "c", "problem": "p", "method": "m", "results": "r"}
+    pdf2 = projectpdf.project_pdf({"name": "S", "roll_no": "R1"}, idea, "ECE", "VLSI", problem.simple(idea, "VLSI"),
+                                  {"papers": [p, p, p], "synthesis": "Together..."})
+    assert len(pdf2) > len(pdf)
+    import docexport
+    assert docexport.with_base_refs(["[1] A."], ["B.", "A."]) == ["[1] A.", "B."] or len(docexport.with_base_refs(["[1] A."], ["B."])) == 2

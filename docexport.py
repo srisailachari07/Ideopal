@@ -190,7 +190,21 @@ def _team(details):
 ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"]
 
 
-def paper_docx(paper, student, details, plan=None, evidence=None):
+def _strip_num(ref):
+    return re.sub(r"^\[\d+\]\s*", "", str(ref))
+
+
+def with_base_refs(refs, base_refs):
+    """The AI's references first, then the student's IEEE base papers (no repeats)."""
+    refs = list(refs or [])
+    have = {re.sub(r"^\[\d+\]\s*", "", r).lower() for r in refs}
+    for r in base_refs or []:
+        if r.lower() not in have:
+            refs.append(r)
+    return refs
+
+
+def paper_docx(paper, student, details, plan=None, evidence=None, base_refs=None):
     doc = Document()
     for st_name in ("Normal",):
         _style_font(doc.styles[st_name], "Times New Roman", 10)
@@ -262,7 +276,7 @@ def paper_docx(paper, student, details, plan=None, evidence=None):
     h.alignment = WD_ALIGN_PARAGRAPH.CENTER
     h.paragraph_format.space_before = Pt(8)
     h.add_run("REFERENCES").font.size = Pt(10)
-    refs = paper["references"] or ["[STUDENT: add your references here, in IEEE style.]"]
+    refs = with_base_refs(paper["references"], base_refs) or ["[STUDENT: add your references here, in IEEE style.]"]
     for i, ref in enumerate(refs, 1):
         text = re.sub(r"^\[\d+\]\s*", "", ref)
         para = doc.add_paragraph()
@@ -328,7 +342,7 @@ def _clean_for_toc(text):
     return " ".join(str(text).split())
 
 
-def _estimate_pages(book, layout, plan, guides, size, spacing):
+def _estimate_pages(book, layout, plan, guides, size, spacing, base_refs=None):
     """Estimated page number (counted from the first page of Chapter 1) of every heading and figure.
     Walks through the book the way Word will lay it out. It can be off by a page or two; Word fixes it on update."""
     line_h = size * spacing * 1.12 / 72                 # inches per line of body text
@@ -403,8 +417,8 @@ def _estimate_pages(book, layout, plan, guides, size, spacing):
             para("[STUDENT: insert a screenshot ... " + "; ".join(layout["missing"]) + "]")
     new_page()
     pages["toc"].append((1, "REFERENCES", state["page"]))
-    for i, ref in enumerate(book.get("references") or ["x"], 1):
-        para(f"[{i}] {ref}")
+    for i, ref in enumerate(with_base_refs(book.get("references"), base_refs) or ["x"], 1):
+        para(f"[{i}] {_strip_num(ref)}")
     have = [(s, guides.get(s["id"])) for s in plan["sections"] if guides.get(s["id"])]
     if have:
         new_page()
@@ -505,7 +519,7 @@ def _caption(doc, text):
     return p
 
 
-def book_docx(book, student, details, plan, chosen_title, idea, guides=None, evidence=None, observed=None):
+def book_docx(book, student, details, plan, chosen_title, idea, guides=None, evidence=None, observed=None, base_refs=None):
     font = details.get("font") or "Times New Roman"
     size = int(details.get("font_size") or 12)
     spacing = float(details.get("line_spacing") or 1.5)
@@ -599,7 +613,7 @@ def book_docx(book, student, details, plan, chosen_title, idea, guides=None, evi
     # ---- contents and figures
     _page_break(doc)
     layout = figures.book_layout(book, plan, idea, guides, evidence, observed)
-    pages = _estimate_pages(book, layout, plan, guides or {}, size, spacing)
+    pages = _estimate_pages(book, layout, plan, guides or {}, size, spacing, base_refs)
     _center(doc, "TABLE OF CONTENTS", size=size + 2, bold=True, space_after=12)
     _toc(doc, pages["toc"], size)
     _page_break(doc)
@@ -630,7 +644,7 @@ def book_docx(book, student, details, plan, chosen_title, idea, guides=None, evi
 
     # ---- references
     _heading(doc, "REFERENCES", 1, center=True, page_break=True)
-    refs = book.get("references") or ["[STUDENT: add your references here, in IEEE style.]"]
+    refs = with_base_refs(book.get("references"), base_refs) or ["[STUDENT: add your references here, in IEEE style.]"]
     for i, ref in enumerate(refs, 1):
         p = doc.add_paragraph()
         p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY

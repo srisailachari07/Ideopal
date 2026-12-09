@@ -436,6 +436,72 @@ def _after_project_change():
         S[k] = None
 
 
+def _brief_docs(student_id, plan_key):
+    return db.load_document(student_id, "problem", plan_key), db.load_document(student_id, "basepapers", plan_key)
+
+
+def _base_refs(plan_key):
+    import basepapers
+    _, bp = _brief_docs(S.student["id"], plan_key)
+    return basepapers.as_references((bp or {}).get("papers"))
+
+
+def project_brief_ui(student, idea, branch, domain, key):
+    """Problem statement, base papers and the project brief PDF for ONE project. Works for any project in the list, current or not."""
+    import basepapers, problem, projectpdf
+    pkey = idea.get("title", "")
+    plan, _ = db.load_plan(student["id"], pkey)
+    brief, papers = _brief_docs(student["id"], pkey)
+
+    st.markdown("**Problem statement and proposed statement**")
+    if brief:
+        if brief.get("draft"):
+            st.caption("This is a quick draft built from your idea. Press Rewrite with AI for a fuller one, and edit it as you like.")
+        text = st.text_area("Problem statement", brief["statement"], height=150, key=f"ps_{key}")
+        prop = st.text_area("Proposed statement", brief.get("proposed", ""), height=130, key=f"pp_{key}")
+        abst = st.text_area("Abstract", brief.get("abstract", ""), height=170, key=f"pa_{key}")
+        if st.button("Save my edits", key=f"psave_{key}"):
+            db.save_document(student["id"], "problem", pkey, dict(brief, statement=text, proposed=prop, abstract=abst, draft=False))
+            st.success("Saved.")
+    c1, c2 = st.columns(2)
+    if c1.button("Rewrite with AI" if brief else "Write problem statement, proposed statement and abstract", key=f"pw_{key}"):
+        with st.spinner("Writing..."):
+            db.save_document(student["id"], "problem", pkey, problem.write(idea, domain, branch, plan))
+        st.rerun()
+
+    st.markdown("**IEEE base papers**")
+    if papers and papers.get("papers"):
+        for n, p in enumerate(papers["papers"], 1):
+            with st.expander(f"{n}. {p['title']} ({p.get('year', '')})"):
+                st.write(f"**Authors:** {', '.join(p.get('authors') or []) or 'not listed'}")
+                st.write(f"**Venue:** {p.get('venue', '')}" + (f", vol. {p['volume']}" if p.get("volume") else "") +
+                         (f", pp. {p['pages']}" if p.get("pages") else ""))
+                st.markdown(f"[IEEE DOI link]({p['url']})  |  [Semantic Scholar]({p.get('s2_url') or p['url']})")
+                st.write(f"**Core problem:** {p.get('problem', '')}")
+                st.write(f"**Methodology:** {p.get('method', '')}")
+                st.write(f"**Key results:** {p.get('results', '')}")
+                st.code(p.get("citation", ""), language=None)
+        st.write("**Comparative synthesis:** " + papers.get("synthesis", ""))
+    elif papers and papers.get("error"):
+        st.warning(papers["error"])
+    st.markdown(f"[Search IEEE Xplore yourself]({basepapers.xplore_link(idea, domain)})")
+    if c2.button("Find 3 to 4 IEEE base papers" if not papers else "Find base papers again", key=f"pf_{key}"):
+        with st.spinner("Searching IEEE papers. This can take up to a minute..."):
+            found, error = basepapers.find(idea, domain, plan, count=4)
+            if found:
+                basepapers.enrich(found)
+                found, synthesis = basepapers.analyse(idea, found, llm.ask_json, llm.has_key, plan)
+                db.save_document(student["id"], "basepapers", pkey, {"papers": found, "synthesis": synthesis, "error": ""})
+            else:
+                db.save_document(student["id"], "basepapers", pkey, {"papers": [], "synthesis": "", "error": error})
+        st.rerun()
+    brief, papers = _brief_docs(student["id"], pkey)
+    st.download_button("Download project brief (PDF)", projectpdf.project_pdf(student, idea, branch, domain, brief, papers, plan),
+                       file_name=f"{student['roll_no']}_project_brief.pdf", mime="application/pdf", key=f"pdfb_{key}")
+    st.caption("The PDF holds the problem statement, proposed statement, software, abstract and base papers. Parts you have not "
+               "written yet say so.")
+
+
 def projects_view():
     student = S.student
     heading("My projects", level=1)
@@ -456,6 +522,9 @@ def projects_view():
             if prog["book"]:
                 bits.append("book written")
             st.write(", ".join(bits) + ".")
+            with st.expander("Problem statement, base papers and project PDF"):
+                project_brief_ui(student, idea, p.get("branch") or student.get("branch"), p.get("domain") or student.get("domain"),
+                                 f"proj{p['id']}")
             c1, c2 = st.columns(2)
             if not p["current"] and c1.button("Open this project", key=f"openp_{p['id']}", type="primary"):
                 db.switch_project(student["id"], p["id"])
@@ -712,6 +781,9 @@ def home_view():
             needs = idea.get("materials_needed") or idea.get("key_components") or []
             if needs:
                 st.markdown("**You will need:** " + ", ".join(needs))
+        if student.get("idea"):
+            with st.expander("Problem statement, IEEE base papers and project PDF"):
+                project_brief_ui(student, student["idea"], student.get("branch"), student.get("domain"), "home")
         c1, c2, c3 = st.columns(3)
         if c1.button("Continue where I left off", type="primary"):
             go(target)
@@ -719,7 +791,6 @@ def home_view():
             S.plan = None
             go("plan")
         if c3.button("Choose a different project"):
-            S.ideas = None
             go("ideas")
     else:
         st.info("You have not chosen a project yet.")
@@ -777,8 +848,10 @@ def run_ideas(branch, domain, skills, budget, num_ideas, use_web, add_more=False
         ideas, mode = box["result"]
         for idea in ideas:
             idea["budget_choice"] = budget
-        S.ideas = agent.sort_hardest_first(existing + ideas)
+        db.save_ideas(S.student["id"], domain, ideas)         # every idea stays saved, even after a refresh
+        S.ideas = agent.sort_hardest_first(db.saved_ideas(S.student["id"], domain, category, year))
         S.ideas_category = (category, year)
+        S.ideas_domain = domain
         S.ideas_info = box["info"]
         if mode == "demo":
             st.warning("Demo mode: no API key found, so these are sample ideas.")
@@ -842,7 +915,7 @@ def ideas_view():
         st.caption("A major project is your final-year (4-2) project: new and innovative, with an IEEE paper "
                    "and a full project book.")
     if S.get("ideas") and S.get("ideas_category") and S.ideas_category != (category, year):
-        S.ideas, S.ideas_info = None, None                # the old list was for the other kind of project
+        S.ideas, S.ideas_info, S.ideas_domain = None, None, None   # reload the list for the other kind of project
     branch_names = list(BRANCHES.keys())
     default_branch = branch_names.index(student["branch"]) if student.get("branch") in branch_names else 0
     c1, c2 = st.columns(2)
@@ -861,6 +934,12 @@ def ideas_view():
                           placeholder="for example: low power, voltage droop, clock gating, UART")
     searched = s2.button("Search projects", key="search_ideas", icon=":material/search:")
     topic = (topic or "").strip()
+
+    if S.get("ideas_domain") != domain or not S.get("ideas"):
+        db.adopt_chosen_ideas(student["id"])
+        saved = db.saved_ideas(student["id"], domain, category, year)
+        S.ideas = agent.sort_hardest_first(saved) if saved else None
+        S.ideas_category, S.ideas_domain = (category, year), domain
 
     kind, budget_choices, budget_default = budgets.budget_options(branch, domain, category)
     c3, c4 = st.columns(2)
@@ -896,6 +975,8 @@ def ideas_view():
         counts = {lvl: sum(1 for x in S.ideas if x.get("difficulty") == lvl) for lvl in ("Hard", "Medium", "Easy")}
         level_labels = [f"All ({len(S.ideas)})"] + [f"{lvl} ({counts[lvl]})" for lvl in ("Hard", "Medium", "Easy")]
         shown_level = st.radio("Show", level_labels, horizontal=True, key="idea_level").split(" ")[0]
+        st.caption("Every idea you have been shown for this domain stays saved here. A new set is added to the list, never replaces it. "
+                   "Ideas you chose are also in My projects.")
         st.caption("Ideas are listed from hardest to easiest. " + (
             "Most are Hard final-year level projects." if category == categories.MAJOR
             else "Most are Easy or Medium, so they are quick to finish."))
@@ -908,14 +989,23 @@ def ideas_view():
                            disabled=not visible)
         st.caption("Only want the ideas? Download the PDF and stop here. To build one, press Choose this project to build it: "
                    "you get the study guides, plan and build guide, and at the end " + categories.info(category)["report"] + ".")
-        for n, (i, idea) in enumerate(visible, 1):
+        shown_n = S.get("idea_show") or 10
+        chosen_titles = {p["plan_key"] for p in db.list_projects(student["id"])}
+        for n, (i, idea) in enumerate(visible[:shown_n], 1):
+            if idea.get("title") in chosen_titles:
+                st.caption("You chose this project. Open it in My projects.")
             idea_card(i, idea, branch, domain, number=n)
+        if len(visible) > shown_n:
+            st.caption(f"Showing {shown_n} of {len(visible)} ideas.")
+            if st.button(f"Show 10 more ideas", key="idea_more"):
+                S.idea_show = shown_n + 10
+                st.rerun()
         c_more, c_new = st.columns(2)
         if c_more.button(f"Add {min(num_ideas, 6)} more ideas to this list"):
             if run_ideas(branch, domain, skills, budget, min(num_ideas, 6), use_web, add_more=True, style=style,
                          category=category, year=year, topic=topic):
                 st.rerun()
-        if c_new.button("Refresh: get a new set of ideas", key="refresh_ideas", type="primary"):
+        if c_new.button("Get a new set of ideas (your earlier ideas stay saved)", key="refresh_ideas", type="primary"):
             if run_ideas(branch, domain, skills, budget, num_ideas, use_web, refresh=True, style=style,
                          category=category, year=year, topic=topic):
                 st.rerun()
@@ -990,7 +1080,6 @@ def topics_view():
         S.plan = None
         go("plan")
     if c2.button("Choose a different domain or project"):
-        S.ideas = None
         go("ideas")
 
 
@@ -1835,7 +1924,8 @@ def final_facts():
     notes = {s["id"]: db.load_build_log(S.student["id"], key, s["id"])["note"] for s in plan["sections"]}
     evid = _evidence_for_docs(key)
     scores = db.best_scores(S.student["id"], build_track())
-    facts = reports.project_facts(S.student, idea, plan, S.chosen_title, notes, evid, scores)
+    brief, bp = _brief_docs(S.student["id"], key)
+    facts = reports.project_facts(S.student, idea, plan, S.chosen_title, notes, evid, scores, brief, (bp or {}).get("papers"))
     return plan, key, facts
 
 
@@ -1980,7 +2070,7 @@ def _document_preview(doc, kind, details, key, title):
                 for p in s["paragraphs"]:
                     st.write(p)
         evid = _evidence_for_docs(key)
-        data = docexport.paper_docx(doc, S.student, dict(reports.DEFAULT_DETAILS, **details), S.plan, evid)
+        data = docexport.paper_docx(doc, S.student, dict(reports.DEFAULT_DETAILS, **details), S.plan, evid, _base_refs(key))
         n_fig = sum(len(v) for v in figures.paper_items(doc, S.plan, None, evid).values())
         st.caption(f"The paper includes {n_fig} figures: the block diagram, a flow diagram and your own output screenshot.")
     else:
@@ -2032,7 +2122,7 @@ def _document_preview(doc, kind, details, key, title):
         if layout["missing"]:
             st.caption("No screenshot yet for: " + "; ".join(layout["missing"]) + ". Upload one in the evidence check-in "
                        "of each section and it is placed in your book as a figure.")
-        data = docexport.book_docx(doc, S.student, full, S.plan, S.chosen_title, S.student["idea"], guides, evid, observed)
+        data = docexport.book_docx(doc, S.student, full, S.plan, S.chosen_title, S.student["idea"], guides, evid, observed, _base_refs(key))
     if doc.get("references") is not None and not doc["references"]:
         st.caption("No references were added by the AI. Add your own in the Word file (IEEE style).")
     st.download_button("Download as Word (.docx)", data, file_name=download_name(kind), mime=DOCX_MIME,

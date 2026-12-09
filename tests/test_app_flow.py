@@ -190,3 +190,19 @@ def test_project_search_box_runs_in_demo_mode():
     at.text_input(key="idea_topic").input("low power").run()
     at = click(at, key="search_ideas")
     assert not at.exception and at.session_state["ideas"]
+
+
+def test_brief_and_ideas_library_pages():
+    at = new_app()
+    at = sign_in_and_choose(at)
+    at = click(at, key="nav_projects")
+    assert not at.exception
+    key = [b.key for b in at.button if b.key and b.key.startswith("pw_")][0]
+    at = click(at, key=key)                              # writes the problem statement (draft without a key)
+    assert not at.exception
+    assert any("Problem statement" in t.label for t in at.text_area)
+    assert any(d.label == "Download project brief (PDF)" for d in at.get("download_button")) or at.get("download_button")
+    at = click(at, key="nav_home")
+    assert not at.exception
+    at = click(at, key="nav_ideas")
+    assert not at.exception

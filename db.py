@@ -131,6 +131,10 @@ def _make_tables():
             branch TEXT, domain TEXT, idea_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT,
             UNIQUE (student_id, plan_key)
         );
+        CREATE TABLE IF NOT EXISTS idea_library (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL, domain TEXT NOT NULL, title TEXT NOT NULL,
+            idea_json TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE (student_id, domain, title)
+        );
         CREATE TABLE IF NOT EXISTS feedback (
             id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER, role TEXT, rating INTEGER,
             ratings_json TEXT, liked TEXT, improve TEXT, suggestion TEXT, page TEXT, created_at TEXT NOT NULL
@@ -876,3 +880,38 @@ def delete_project(student_id, project_id):
         if cur and cur["idea_json"] and _pkey(json.loads(cur["idea_json"])) == key:
             con.execute("UPDATE students SET idea_json = NULL WHERE id = ?", (student_id,))
     return True
+
+
+# ---- every idea a student has been shown stays saved, so nothing is lost by pressing "new ideas" ---------------------
+def save_ideas(student_id, domain, ideas):
+    with closing(connect()) as con, con:
+        for idea in ideas or []:
+            title = str(idea.get("title") or "").strip()
+            if not title:
+                continue
+            if con.execute("SELECT 1 FROM idea_library WHERE student_id = ? AND domain = ? AND title = ?",
+                           (student_id, domain, title)).fetchone():
+                con.execute("UPDATE idea_library SET idea_json = ? WHERE student_id = ? AND domain = ? AND title = ?",
+                            (json.dumps(idea), student_id, domain, title))
+            else:
+                con.execute("INSERT INTO idea_library (student_id, domain, title, idea_json, created_at) VALUES (?, ?, ?, ?, ?)",
+                            (student_id, domain, title, json.dumps(idea), _now()))
+
+
+def saved_ideas(student_id, domain, category=None, year=""):
+    """All saved ideas for this student and domain, oldest first. Filter by project category (and study year for minor)."""
+    with closing(connect()) as con:
+        rows = con.execute("SELECT idea_json FROM idea_library WHERE student_id = ? AND domain = ? ORDER BY id",
+                           (student_id, domain)).fetchall()
+    out = [json.loads(r["idea_json"]) for r in rows]
+    if category:
+        out = [i for i in out if (i.get("category") or "major") == category and
+               (category != "minor" or not year or (i.get("study_year") or "") == year)]
+    return out
+
+
+def adopt_chosen_ideas(student_id):
+    """Projects chosen before the idea library existed go into it too."""
+    for p in list_projects(student_id):
+        if p.get("domain"):
+            save_ideas(student_id, p["domain"], [p["idea"]])

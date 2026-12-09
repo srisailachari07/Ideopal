@@ -27,3 +27,8 @@ Do the migration (migrate_to_online.py) once to copy the data you already have, 
 ## My projects
 The sidebar has a "My projects" page: up to 3 projects per student (3 by default; add PMAI_MAX_PROJECTS = "4" in Streamlit Secrets to allow 4), open any of them,
 or delete one. Each project keeps its own plan, build sections, proofs, paper and book.
+
+## Problem statement, base papers and project brief PDF
+In My projects (and on Home), each project has "Problem statement, base papers and project PDF". It never changes your chosen project:
+everything is saved per project. Base papers come from Crossref (IEEE DOI prefix 10.1109) and Semantic Scholar; they are real papers
+with working DOI links. If the paper index is unreachable the page says so and links to IEEE Xplore.

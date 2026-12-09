@@ -62,7 +62,7 @@ def _clean_sections(value):
 # ---------------------------------------------------------------------------
 # The project facts the AI is given
 # ---------------------------------------------------------------------------
-def project_facts(student, idea, plan, chosen_title, notes, evidence=None, scores=None):
+def project_facts(student, idea, plan, chosen_title, notes, evidence=None, scores=None, brief=None, base_papers=None):
     """One text block describing the real project. `notes` is {section_id: student's saved note}."""
     import categories
     lines = [f"Branch: {student.get('branch', '')}", f"Domain: {student.get('domain', '')}",
@@ -81,6 +81,14 @@ def project_facts(student, idea, plan, chosen_title, notes, evidence=None, score
     for s in plan["sections"]:
         note = (notes.get(s["id"]) or "").strip() or "(no note saved)"
         lines.append(f"  Section {s['id']}: {s['title']} - goal: {s.get('goal', '')}. Student's note: {note}")
+    if brief and brief.get("statement"):
+        lines.append("Problem statement written for this project (keep its meaning): " + brief["statement"])
+        if brief.get("proposed"):
+            lines.append("Proposed solution statement: " + brief["proposed"])
+    if base_papers:
+        lines.append("IEEE base papers the student chose (real, cite them in the literature survey as [n] by author and year, "
+                     "and say only what their titles and abstracts support): " + " | ".join(
+                         f"{p.get('citation', p['title'])}" for p in base_papers))
     lines += evidence_lines(plan, evidence, scores)
     return "\n".join(lines)
 
