@@ -6,7 +6,9 @@ SYSTEM = ("You are Ideopal, a project mentor for a final-year B.Tech student in 
 SHAPE = ('{"statement": "problem statement, one paragraph of 110 to 160 words", '
          '"proposed": "proposed solution statement, one paragraph of 90 to 140 words: what the student builds and how it solves the problem", '
          '"objectives": ["3 to 4 short measurable objectives"], "scope": "one or two sentences on what is and is not covered", '
-         '"abstract": "project abstract, 170 to 230 words, in two paragraphs"}')
+         '"abstract": "project abstract, 170 to 230 words, in two paragraphs", '
+         '"limitations": [{"title": "short name of a limit of existing methods", "text": "one sentence"}], '
+         '"keywords": ["5 to 6 keywords"]}')
 
 
 def validate(data):
@@ -15,7 +17,10 @@ def validate(data):
     if len(statement.split()) < 40 or len(objectives) < 2:
         raise ValueError("statement too short or objectives missing")
     return {"statement": statement, "objectives": objectives[:5], "scope": " ".join(str(data.get("scope", "")).split()),
-            "proposed": " ".join(str(data.get("proposed", "")).split()), "abstract": " ".join(str(data.get("abstract", "")).split())}
+            "proposed": " ".join(str(data.get("proposed", "")).split()), "abstract": " ".join(str(data.get("abstract", "")).split()),
+            "limitations": [{"title": " ".join(str(l.get("title", "")).split()), "text": " ".join(str(l.get("text", "")).split())}
+                            for l in data.get("limitations", []) if isinstance(l, dict) and str(l.get("text", "")).strip()][:4],
+            "keywords": [" ".join(str(k).split()) for k in data.get("keywords", []) if str(k).strip()][:7]}
 
 
 def simple(idea, domain=""):
@@ -30,7 +35,9 @@ def simple(idea, domain=""):
     proposed = (f"The proposed system, {title}, " + (f"works as follows: {how}. " if how else "is designed, built and tested step by step. ") +
                 (f"It is expected to deliver: {outcome}." if outcome else "Its results are verified with measured evidence."))
     abstract = " ".join(x for x in [statement, proposed, "The results are measured and compared with published IEEE work."] if x)
-    return {"statement": statement, "proposed": proposed, "abstract": abstract,
+    import basepapers
+    kw = list(dict.fromkeys([w.capitalize() for w in basepapers.tokens(idea.get("title", ""))]))[:5] + ([domain] if domain else [])
+    return {"statement": statement, "proposed": proposed, "abstract": abstract, "limitations": [], "keywords": kw,
             "objectives": ["Study the existing methods and identify their limits.", f"Design and build: {title}.",
                            "Test the system and record measured results as evidence.",
                            "Compare the results with the base papers and report the improvement."],

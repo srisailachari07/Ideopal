@@ -107,30 +107,117 @@ def ieee_citation(p):
     return ", ".join(parts) + f", doi: {p['doi']}."
 
 
-def find(idea, domain, plan=None, fetch=_fetch, count=3, this_year=None):
-    """Return (papers, error). Up to `count` IEEE papers, best match first. error is "" when Crossref answered."""
+def _title_match(a, b):
+    ta, tb = set(tokens(a)), set(tokens(b))
+    return len(ta & tb) / max(1, len(ta | tb))
+
+
+def suggest_prompt(idea, domain, plan=None):
+    tools = ", ".join(str(t) for t in ((plan or {}).get("software_tools") or idea.get("software_needed") or [])[:8])
+    return (f"Project: {idea.get('title', '')}\nDomain: {domain}\nProblem: {idea.get('problem', '')}\nTools: {tools}\n\n"
+            "I need IEEE base papers that are CLOSELY related to this exact project: the same core problem, the same method, "
+            "or the closest earlier solution. 1) Give 6 short search phrases (3 to 6 words each) that an IEEE paper on this topic would "
+            "contain in its title. 2) List up to 8 IEEE papers you are SURE exist (conference or journal), as title, first author surname "
+            "and year. If unsure about a paper, leave it out. Every paper is checked against a real index afterwards.\n"
+            'Return JSON only: {"queries": ["..."], "known": [{"title": "", "author": "", "year": 2020}]}')
+
+
+def ai_suggest(idea, domain, plan, ask_json, has_key):
+    if not has_key():
+        return [], []
+
+    def validate(data):
+        queries = [" ".join(str(q).split()) for q in data.get("queries", []) if str(q).strip()][:8]
+        known = [{"title": " ".join(str(k.get("title", "")).split()), "author": str(k.get("author", "")).strip()}
+                 for k in data.get("known", []) if isinstance(k, dict) and str(k.get("title", "")).strip()][:8]
+        return queries, known
+
+    try:
+        return ask_json("You are a careful IEEE literature mentor. Never invent a paper.", suggest_prompt(idea, domain, plan),
+                        validate, max_tokens=1200)
+    except Exception:
+        return [], []
+
+
+def select_prompt(idea, pool, count):
+    lines = "\n".join(f"{i}. {p['title']} ({p['venue']}, {p['year']})" for i, p in enumerate(pool))
+    return (f"Student project: {idea.get('title', '')}\nProblem: {idea.get('problem', '')}\n\nCandidate IEEE papers:\n{lines}\n\n"
+            f"Choose the {count} papers that are MOST directly related to this project: the core problem, the main method, and the closest "
+            "earlier solution. Skip any paper about a different topic, even if a few words match. If fewer than 3 are really related, "
+            'choose only those.\nReturn JSON only: {"chosen": [numbers from the list, best first]}')
+
+
+def select_with_ai(idea, pool, count, ask_json, has_key):
+    """Let the AI pick the most related papers from the VERIFIED pool. It can only choose, never add."""
+    if not pool or not has_key():
+        return None
+
+    def validate(data):
+        picks = []
+        for x in data.get("chosen", []):
+            if isinstance(x, int) and 0 <= x < len(pool) and x not in picks:
+                picks.append(x)
+        if not picks:
+            raise ValueError("no valid choice")
+        return picks[:count]
+
+    try:
+        picks = ask_json("You are a careful research mentor.", select_prompt(idea, pool, count), validate, max_tokens=300)
+        return [pool[i] for i in picks]
+    except Exception:
+        return None
+
+
+def find(idea, domain, plan=None, fetch=_fetch, count=3, this_year=None, ask_json=None, has_key=None):
+    """Return (papers, error). Up to `count` IEEE papers, most related first. error is "" when the index answered.
+    With an AI key: the AI suggests search phrases and papers it knows, every paper is verified in the index, and the AI then
+    picks the best-fitting ones from that verified pool."""
+    has_key = has_key or (lambda: False)
     want = tokens(" ".join([(idea or {}).get("title", ""), domain, " ".join(str(t) for t in ((plan or {}).get("tech_stack") or []))]))
-    pool, errors = {}, []
-    for q in queries_for(idea, domain, plan):
+    ai_queries, known = ai_suggest(idea, domain, plan, ask_json, has_key) if ask_json else ([], [])
+    pool, errors, verified = {}, [], set()
+
+    def add(item):
+        p = normalise(item)
+        if p and p["doi"].lower() not in pool:
+            pool[p["doi"].lower()] = p
+        return p
+
+    for q in ai_queries + queries_for(idea, domain, plan):
         for kind in ("journal-article", "proceedings-article"):
             try:
                 for item in fetch(q, kind):
-                    p = normalise(item)
-                    if p and p["doi"].lower() not in pool:
-                        pool[p["doi"].lower()] = p
+                    add(item)
             except Exception as error:
                 errors.append(str(error)[:80])
-    ranked = sorted(pool.values(), key=lambda p: -score(p, want, this_year))
-    ranked = [p for p in ranked if len(set(tokens(p["title"] + " " + p["abstract"])) & set(want)) >= 2]
-    chosen, titles = [], set()
+    for k in known:                                   # check each AI-remembered paper against the real index
+        for kind in ("journal-article", "proceedings-article"):
+            try:
+                best = None
+                for item in fetch(f"{k['title']} {k['author']}".strip(), kind, rows=3):
+                    p = normalise(item)
+                    if p and _title_match(p["title"], k["title"]) >= 0.7 and (best is None or p["year"] > best["year"]):
+                        best = p
+                if best:
+                    add({"DOI": best["doi"], "title": [best["title"]]})
+                    pool.setdefault(best["doi"].lower(), best)
+                    verified.add(best["doi"].lower())
+                    break
+            except Exception as error:
+                errors.append(str(error)[:80])
+
+    def related(p):
+        return p["doi"].lower() in verified or len(set(tokens(p["title"] + " " + p["abstract"])) & set(want)) >= 2
+
+    ranked = sorted((p for p in pool.values() if related(p)),
+                    key=lambda p: -(score(p, want, this_year) + (6 if p["doi"].lower() in verified else 0)))
+    unique, titles = [], set()
     for p in ranked:
         key = " ".join(tokens(p["title"])[:6])
-        if key in titles:
-            continue
-        titles.add(key)
-        chosen.append(p)
-        if len(chosen) == count:
-            break
+        if key not in titles:
+            titles.add(key)
+            unique.append(p)
+    chosen = (select_with_ai(idea, unique[:20], count, ask_json, has_key) if ask_json else None) or unique[:count]
     for p in chosen:
         p["citation"] = ieee_citation(p)
     if not chosen:

@@ -177,3 +177,27 @@ def test_project_pdf_has_all_parts():
     assert len(pdf2) > len(pdf)
     import docexport
     assert docexport.with_base_refs(["[1] A."], ["B.", "A."]) == ["[1] A.", "B."] or len(docexport.with_base_refs(["[1] A."], ["B."])) == 2
+
+
+def test_ai_picks_only_from_verified_pool_and_checks_remembered_papers():
+    import basepapers
+    def fake(q, kind, rows=15, **k):
+        items = {"Voltage droop prediction transformer": ("10.1109/A.1", 2023),
+                 "Cooking recipe voltage app": ("10.1109/B.2", 2023),
+                 "Adaptive clock droop VLSI": ("10.1109/C.3", 2021),
+                 "Voltage droop clock gating prediction": ("10.1109/D.4", 2020)}
+        return [{"DOI": d, "title": [t], "issued": {"date-parts": [[y]]}, "container-title": ["IEEE X"], "type": kind}
+                for t, (d, y) in items.items()]
+    calls = []
+    def ask(system, user, validate, max_tokens=0, **k):
+        calls.append(user[:20])
+        if "Candidate IEEE papers" in user:
+            return validate({"chosen": [0, 99, 2, 2]})          # an invalid and a repeated number are ignored
+        return validate({"queries": ["voltage droop"], "known": [{"title": "Adaptive clock droop VLSI", "author": "Rao"},
+                                                                  {"title": "A paper that does not exist anywhere", "author": "Nobody"}]})
+    idea = {"title": "Voltage droop prediction and adaptive clock gating", "problem": "droop"}
+    papers, err = basepapers.find(idea, "VLSI", fetch=fake, count=3, ask_json=ask, has_key=lambda: True, this_year=2026)
+    assert err == "" and len(calls) == 2
+    got = {p["doi"] for p in papers}
+    assert got <= {"10.1109/A.1", "10.1109/B.2", "10.1109/C.3", "10.1109/D.4"}        # never anything outside the index
+    assert len(papers) == len(got) >= 1 and all(p.get("citation") for p in papers)

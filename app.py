@@ -487,7 +487,7 @@ def project_brief_ui(student, idea, branch, domain, key):
     st.markdown(f"[Search IEEE Xplore yourself]({basepapers.xplore_link(idea, domain)})")
     if c2.button("Find 3 to 4 IEEE base papers" if not papers else "Find base papers again", key=f"pf_{key}"):
         with st.spinner("Searching IEEE papers. This can take up to a minute..."):
-            found, error = basepapers.find(idea, domain, plan, count=4)
+            found, error = basepapers.find(idea, domain, plan, count=4, ask_json=llm.ask_json, has_key=llm.has_key)
             if found:
                 basepapers.enrich(found)
                 found, synthesis = basepapers.analyse(idea, found, llm.ask_json, llm.has_key, plan)
@@ -496,7 +496,8 @@ def project_brief_ui(student, idea, branch, domain, key):
                 db.save_document(student["id"], "basepapers", pkey, {"papers": [], "synthesis": "", "error": error})
         st.rerun()
     brief, papers = _brief_docs(student["id"], pkey)
-    st.download_button("Download project brief (PDF)", projectpdf.project_pdf(student, idea, branch, domain, brief, papers, plan),
+    st.download_button("Download project brief (PDF)", projectpdf.project_pdf(student, idea, branch, domain, brief, papers, plan,
+                                           db.load_document(student["id"], "details", "") or {}),
                        file_name=f"{student['roll_no']}_project_brief.pdf", mime="application/pdf", key=f"pdfb_{key}")
     st.caption("The PDF holds the problem statement, proposed statement, software, abstract and base papers. Parts you have not "
                "written yet say so.")
