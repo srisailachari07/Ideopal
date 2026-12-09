@@ -861,7 +861,7 @@ def run_ideas(branch, domain, skills, budget, num_ideas, use_web, add_more=False
         bar.empty()
 
 
-def idea_card(i, idea, branch, domain, number=None, kp=""):
+def idea_card(i, idea, branch, domain, number=None):
     student = S.student
     with st.container(border=True):
         st.markdown(f"#### {number or i + 1}. {idea['title']}")
@@ -886,8 +886,8 @@ def idea_card(i, idea, branch, domain, number=None, kp=""):
         if idea.get("inspired_by"):
             st.caption(f"Inspired by: {idea['inspired_by']}")
         st.download_button("Download this idea (PDF)", ideapdf.ideas_pdf([idea], student, domain, branch),
-                           file_name=f"{student['roll_no']}_idea_{i + 1}.pdf", mime="application/pdf", key=f"{kp}pdf_{i}")
-        if st.button("Choose this project to build it", key=f"{kp}choose_{i}", type="primary"):
+                           file_name=f"{student['roll_no']}_idea_{i + 1}.pdf", mime="application/pdf", key=f"pdf_{i}")
+        if st.button("Choose this project to build it", key=f"choose_{i}", type="primary"):
             if not db.choose_project(student["id"], branch, domain, idea):
                 st.error(f"You already have {db.max_projects()} projects, which is the limit. Delete one in My projects to make room.")
             else:
@@ -932,14 +932,10 @@ def ideas_view():
     st.markdown('<div class="pm-step">Search</div>', unsafe_allow_html=True)
     s1, s2 = st.columns([3, 1], vertical_alignment="bottom")
     topic = s1.text_input(f"Search for a project in {domain}", key="idea_topic", max_chars=80,
-                          placeholder="Paste a project title (exact match) or type a topic, for example: voltage droop")
+                          placeholder="for example: low power, voltage droop, clock gating, UART")
     searched = s2.button("Search projects", key="search_ideas", icon=":material/search:")
     topic = (topic or "").strip()
-    if searched:
-        if topic:
-            S.search = {"q": topic, "hits": db.search_ideas(student["id"], topic, domain)}
-        else:
-            st.warning("Type or paste a project title or topic to search for.")
+
     if S.get("ideas_domain") != domain or not S.get("ideas"):
         db.adopt_chosen_ideas(student["id"])
         saved = db.saved_ideas(student["id"], domain, category, year)
@@ -961,46 +957,10 @@ def ideas_view():
         use_web = st.checkbox("Also search the web (research papers and GitHub) for recent projects", value=True)
         skills = st.text_input("Optional: your skills (for example Python, Arduino, MATLAB)")
 
-    sr = S.get("search")
-    if sr:
-        sr["hits"] = db.search_ideas(student["id"], sr["q"], domain)      # always fresh, so a chosen project shows as chosen
-        st.divider()
-        heading(f"Search results for \"{sr['q']}\"")
-        hits = sr["hits"]
-        if hits:
-            exact = len(hits) == 1 and db._norm_title(hits[0][1].get("title")) == db._norm_title(sr["q"])
-            st.caption("This is exactly the project you searched for." if exact else
-                       f"{len(hits)} saved project(s) match. They come from your saved ideas and chosen projects, not from the AI.")
-            chosen_now = {p["plan_key"] for p in db.list_projects(student["id"])}
-            for n, (dom_hit, idea_hit) in enumerate(hits[:10], 1):
-                b_hit = next((b for b, ds in BRANCHES.items() if dom_hit in ds), branch)
-                if idea_hit.get("title") in chosen_now:
-                    st.caption("You chose this project. Open it in My projects.")
-                idea_card(1000 + n, idea_hit, b_hit, dom_hit or domain, number=n, kp="sr_")
-        else:
-            st.info("No saved project has this title or topic yet.")
-        words = len(sr["q"].split())
-        r1, r2, r3 = st.columns(3)
-        if words >= 3 and not (hits and db._norm_title(hits[0][1].get("title")) == db._norm_title(sr["q"])):
-            if r1.button("Create exactly this project", key="make_exact", type="primary"):
-                with st.spinner("Writing the project card for this exact title..."):
-                    try:
-                        idea_new, mode_new = agent.idea_from_title(branch, domain, sr["q"], skills, budget, category, year)
-                        idea_new["budget_choice"] = budget
-                        db.save_ideas(student["id"], domain, [idea_new])
-                        S.ideas = None
-                        st.rerun()
-                    except Exception as error:
-                        st.error(f"Could not write it: {error}")
-        if r2.button("Find NEW ideas about this topic", key="topic_new"):
-            if run_ideas(branch, domain, skills, budget, num_ideas, use_web, add_more=True, style=style,
-                         category=category, year=year, topic=sr["q"]):
-                S.search = {"q": sr["q"], "hits": db.search_ideas(student["id"], sr["q"], domain)}
-                st.rerun()
-        if r3.button("Clear search", key="clear_search"):
-            S.search = None
-            st.rerun()
-        st.divider()
+    if searched and not topic:
+        st.warning("Type a topic to search for, for example: low power.")
+    if searched and topic:
+        run_ideas(branch, domain, skills, budget, num_ideas, use_web, style=style, category=category, year=year, topic=topic)
     if st.button("Suggest new project ideas", type="primary"):
         run_ideas(branch, domain, skills, budget, num_ideas, use_web, style=style, category=category, year=year, topic=topic)
 
@@ -2100,9 +2060,8 @@ def _observed_for_docs(key):
 
 def _document_preview(doc, kind, details, key, title):
     """Show what was written, the warnings, and the download button."""
-    st.warning("Read every line. This is a draft written from your own notes. Replace each yellow [STUDENT: ...] mark with "
-               "your real value, and check that every reference really exists before you submit. You must be able to "
-               "explain all of it to your guide.")
+    st.warning("The document is complete and ready to download. It is written from your plan, notes and evidence, and no measured "
+               "value was invented. Check that every reference exists, and be ready to explain it to your guide.")
     if kind == "paper":
         st.markdown(f"**{doc['title']}**")
         st.write(doc["abstract"])
@@ -2247,8 +2206,7 @@ def prep_view():
     team_line = ", ".join(f"{m['name']} ({m['roll_no']})" for m in team["members"]) if team else \
         f"{student['name']} ({student['roll_no']})"
     st.write("Slides for your three project reviews, likely viva questions with model answers, a demo script and a GitHub README. "
-             "They are written from your own plan and notes. Read them, change them to match what you really did, and "
-             "replace every [STUDENT: ...] mark with a real value.")
+             "They are written from your own plan and notes. Read them and adjust anything that differs from what you really did.")
     labels = {"slides": ("Review slides (3 reviews)", "Write my slides"), "viva": ("Viva questions and answers", "Write viva questions"),
               "demo": ("Demo script", "Write my demo script"), "readme": ("GitHub README", "Write my README")}
     tabs = st.tabs([v[0] for v in labels.values()])

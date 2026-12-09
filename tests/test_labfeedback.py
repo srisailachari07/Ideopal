@@ -201,30 +201,3 @@ def test_ai_picks_only_from_verified_pool_and_checks_remembered_papers():
     got = {p["doi"] for p in papers}
     assert got <= {"10.1109/A.1", "10.1109/B.2", "10.1109/C.3", "10.1109/D.4"}        # never anything outside the index
     assert len(papers) == len(got) >= 1 and all(p.get("citation") for p in papers)
-
-
-def test_search_returns_the_exact_saved_project():
-    sid = db.get_or_create_student("Search Student", "SR001")["id"]
-    t1 = "Machine-Learning Based Voltage Droop Prediction for Accelerator Chips"
-    t2 = "Clock Gating Controller for Low Power RISC-V Cores"
-    db.save_ideas(sid, "VLSI", [{"title": t1, "problem": "droop", "category": "major"},
-                                {"title": t2, "problem": "power", "category": "major"},
-                                {"title": "Voltage Droop Monitor on FPGA", "category": "major"}])
-    # pasted title, with a list number, quotes and different case, in a different domain: only that project
-    for q in (t1, "1. \u201c" + t1.upper() + "\u201d", "  " + t1 + ".  "):
-        hits = db.search_ideas(sid, q, "Embedded")
-        assert [i["title"] for _, i in hits] == [t1] and hits[0][0] == "VLSI"
-    # a topic finds every related saved project; unrelated words find none
-    assert {i["title"] for _, i in db.search_ideas(sid, "voltage droop", "VLSI")} == {t1, "Voltage Droop Monitor on FPGA"}
-    assert db.search_ideas(sid, "quantum cryptography blockchain", "VLSI") == []
-    assert db.search_ideas(sid, "", "VLSI") == []
-    # another student never sees these
-    other = db.get_or_create_student("Other", "SR002")["id"]
-    assert db.search_ideas(other, t1) == []
-
-
-def test_idea_from_title_keeps_the_title_in_demo_mode(monkeypatch):
-    import agent, llm
-    monkeypatch.setattr(llm, "has_key", lambda: False)
-    idea, mode = agent.idea_from_title("ECE", "VLSI", "  My   Exact   Project Title ")
-    assert idea["title"] == "My Exact Project Title" and mode == "demo"

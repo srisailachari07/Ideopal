@@ -36,8 +36,9 @@ FONTS = ["Times New Roman", "Arial", "Calibri"]
 
 HONESTY = """Honesty rules (very important):
 - Write ONLY about what this project really is and what the student's notes say they did.
-- NEVER invent measurements, accuracy figures, test results, tables of numbers or dates. Where a real number or
-  observation is needed and the notes do not give it, write exactly [STUDENT: add your measured value here].
+- NEVER invent measurements, accuracy figures, test results, tables of numbers or dates. Where a real number is
+  needed and the notes or evidence do not give it, describe the result in words without a number. NEVER write a
+  placeholder such as [STUDENT: ...] or any text asking the student to add something: the document must be complete.
 - Plain, formal academic English that a final-year B.Tech student could have written. Third person. No marketing words."""
 
 REF_RULE = """References: list only works you are sure exist (well-known textbooks, official standards, official
@@ -233,7 +234,7 @@ def chapter_outline(plan):
         ("Results and Discussion", [
             ("Test setup", "The arrangement used for the final tests, taken from the evidence entries and the build notes."),
             ("Test procedure", "Step by step, how the final tests were carried out, following the build sections the evidence covers."),
-            ("Observations", "What was actually observed, section by section, from the evidence entries: the student's notes, what each picture shows, and the section test scores. Name each section and its picture. Use [STUDENT: ...] only for a value that no evidence gives."),
+            ("Observations", "What was actually observed, section by section, from the evidence entries: the student's notes, what each picture shows, and the section test scores. Name each section and its picture. If no evidence gives a value, describe the observation in words without a number."),
             ("Verification against the expected output", "Compare what the evidence shows with the expected output, check by check. Say honestly where a picture or note shows a check was only partly met."),
             ("Discussion", "What the observed results mean and why the system behaved as it did, based on the evidence entries."),
             ("Comparison with the objectives", "Each objective and whether the evidence shows it was met."),

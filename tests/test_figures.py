@@ -84,7 +84,7 @@ def test_screenshots_and_ai_diagrams_are_placed_with_numbers():
     assert all(l.startswith(("Figure", "Table")) and "." in l for l in labels)
     data = docexport.book_docx(book, STUDENT, DETAILS, plan, IDEA["title"], IDEA, {}, evidence)
     xml = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml").decode()
-    assert "Figure 5.2" in xml and "insert a screenshot" in xml
+    assert "Figure 5.2" in xml and "STUDENT" not in xml
 
 
 def test_paper_has_figures_and_the_students_screenshot():
@@ -153,7 +153,7 @@ def test_results_table_uses_the_students_evidence_and_scores():
                  for it in its if it["type"] == "table" and it["title"].startswith("Summary of the results"))
     row1, row2 = table["rows"][0], table["rows"][1]
     assert "Level read 12 cm" in row1[2] and "Uvicorn" in row1[2] and row1[3] == "90%" and row1[4].startswith("Figure 5.")
-    assert "[STUDENT" in row2[2] and row2[3] == "-" and row2[4] == "-"
+    assert "STUDENT" not in row2[2] and row2[2] and row2[3] == "-" and row2[4] == "-"
 
 
 def test_facts_carry_the_evidence_into_the_ai_prompt():

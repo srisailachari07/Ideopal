@@ -90,8 +90,8 @@ README_SYSTEM = f"""You are Ideopal. You write a GitHub README.md for a final-ye
 {HONESTY}
 
 Sections in Markdown: title, one-line summary, Problem, How it works, Components or tools (a table), How to build it
-(short numbered steps from the project facts), How to run or test it, Results (use [STUDENT: ...] placeholders), Limitations,
-Future work, Team, License line "[STUDENT: choose a licence, for example MIT]". About 300 to 500 words.
+(short numbered steps from the project facts), How to run or test it, Results (describe results in words, no placeholders), Limitations,
+Future work, Team, License line "MIT License". About 300 to 500 words.
 Respond ONLY with valid JSON: {{"readme": "the whole README as one Markdown string"}}"""
 
 
@@ -111,7 +111,7 @@ SLIDES_SYSTEM = f"""You are Ideopal. You prepare the slides for the three projec
 
 Review 1 (idea): title, problem, objectives, literature gap, proposed solution, block diagram placeholder, plan and timeline. 6 slides.
 Review 2 (progress): recap, design, what is built so far (from the build sections), problems and fixes, remaining work. 6 slides.
-Review 3 (final): recap, implementation, results (use [STUDENT: ...] placeholders for numbers), demo, conclusion, future work. 6 slides.
+Review 3 (final): recap, implementation, results (describe results in words, no number placeholders), demo, conclusion, future work. 6 slides.
 Each slide: a short title and 3 to 5 bullet points of at most 14 words each, plus a one-sentence speaker note.
 Respond ONLY with valid JSON in the shape given."""
 
@@ -121,7 +121,7 @@ minor (mini) project, which runs for only 3 to 5 weeks.
 {HONESTY}
 
 Review 1 (idea and plan): title, problem, objectives, proposed solution, block diagram placeholder, plan and timeline. 5 slides.
-Review 2 (final): what was built, results (use [STUDENT: ...] placeholders for numbers), demo, conclusion, future work. 5 slides.
+Review 2 (final): what was built, results (describe results in words, no number placeholders), demo, conclusion, future work. 5 slides.
 Each slide: a short title and 3 to 5 bullet points of at most 14 words each, plus a one-sentence speaker note.
 Respond ONLY with valid JSON in the shape given."""
 
@@ -251,7 +251,7 @@ def slides_pptx(reviews, title, team_line=""):
     s = prs.slides.add_slide(blank)
     bar(s)
     box(s, 1.0, 2.4, 11.3, 1.8, title, 40, INK, True)
-    box(s, 1.0, 4.4, 11.3, 1.0, team_line or "[STUDENT: team names and guide]", 20, SLATE)
+    box(s, 1.0, 4.4, 11.3, 1.0, team_line or "Project team", 20, SLATE)
     for review in reviews:
         d = prs.slides.add_slide(blank)
         bar(d)

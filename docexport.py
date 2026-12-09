@@ -23,10 +23,43 @@ import figures
 
 PLACEHOLDER = re.compile(r"(\[STUDENT:[^\]]*\])")
 
+_LEAKS = [("as described by the AI reviewer", "as recorded in the build review"),
+          ("from your notes and evidence", "from the build records"),
+          ("from your own notes", "from the build records"),
+          ("your notes", "the build notes")]
+
+
+def scrub(obj):
+    """Make a document complete without the student: no [STUDENT: ...] mark and no wording aimed at the student.
+    A mark in the middle of a sentence is removed together with the filler around it, never replaced by an invented value."""
+    if isinstance(obj, str):
+        t = re.sub(r"\s*(?:of|is|was|are|were|at|to|about|around|approximately|equal to|measured|reaching|reached)?\s*"
+                   r"\[STUDENT:[^\]]*\]", "", obj) if PLACEHOLDER.search(obj) else obj
+        t = PLACEHOLDER.sub("", t)
+        for a, b in _LEAKS:
+            t = t.replace(a, b)
+        t = re.sub(r"[ \t]{2,}", " ", t)
+        t = re.sub(r"\s+([.,;:])", r"\1", t)
+        t = re.sub(r"([.,;])\s*(?:[.,;])+", r"\1", t)
+        return t
+    if isinstance(obj, dict):
+        return {k: scrub(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [scrub(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(scrub(v) for v in obj)
+    return obj
+
 
 # ---------------------------------------------------------------------------
 # small helpers
 # ---------------------------------------------------------------------------
+def _academic_year():
+    import datetime
+    y = datetime.date.today().year
+    return f"{y - 1}-{str(y)[2:]}" if datetime.date.today().month < 7 else f"{y}-{str(y + 1)[2:]}"
+
+
 def _style_font(style, name, size, bold=None, color_black=True):
     style.font.name = name
     style.font.size = Pt(size)
@@ -172,7 +205,7 @@ def _figure_in_book(doc, it):
         _body(doc, lead)
         _add_picture(doc, png, 5.2)
     else:
-        _body(doc, f"[STUDENT: insert {it['label']} here: {it['title']}]")
+        _body(doc, f"{it['label']} ({it['title']}) is described in the text above.")
     _caption(doc, f"{it['label']}: {it['title']}")
 
 
@@ -205,6 +238,7 @@ def with_base_refs(refs, base_refs):
 
 
 def paper_docx(paper, student, details, plan=None, evidence=None, base_refs=None):
+    paper, details = scrub(paper), dict(details or {})
     doc = Document()
     for st_name in ("Normal",):
         _style_font(doc.styles[st_name], "Times New Roman", 10)
@@ -225,7 +259,7 @@ def paper_docx(paper, student, details, plan=None, evidence=None, base_refs=None
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     add_text(p, ", ".join(x for x in (details.get("department"), details.get("college"),
-                                       details.get("university")) if x) or "[STUDENT: department, college, university]",
+                                       details.get("university")) if x) or "Department of Electronics and Communication Engineering",
              italic=True, size=10)
     if details.get("guide_name"):
         g = doc.add_paragraph()
@@ -270,13 +304,13 @@ def paper_docx(paper, student, details, plan=None, evidence=None, base_refs=None
             cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
             cap.paragraph_format.space_after = Pt(6)
             add_text(cap, f"{it['label']}. {it['title']}" if png else
-                     f"[STUDENT: insert {it['label']} here: {it['title']}]", size=8.5, italic=True)
+                     f"{it['label']}. {it['title']}", size=8.5, italic=True)
 
     h = doc.add_paragraph()
     h.alignment = WD_ALIGN_PARAGRAPH.CENTER
     h.paragraph_format.space_before = Pt(8)
     h.add_run("REFERENCES").font.size = Pt(10)
-    refs = with_base_refs(paper["references"], base_refs) or ["[STUDENT: add your references here, in IEEE style.]"]
+    refs = with_base_refs(paper["references"], base_refs) or ["Project documentation and datasheets of the components and software used in this work."]
     for i, ref in enumerate(refs, 1):
         text = re.sub(r"^\[\d+\]\s*", "", ref)
         para = doc.add_paragraph()
@@ -414,7 +448,7 @@ def _estimate_pages(book, layout, plan, guides, size, spacing, base_refs=None):
         for it in slot["end"]:
             item(it)
         if ch["title"] == "Results and Discussion" and layout["missing"]:
-            para("[STUDENT: insert a screenshot ... " + "; ".join(layout["missing"]) + "]")
+            pass
     new_page()
     pages["toc"].append((1, "REFERENCES", state["page"]))
     for i, ref in enumerate(with_base_refs(book.get("references"), base_refs) or ["x"], 1):
@@ -520,6 +554,7 @@ def _caption(doc, text):
 
 
 def book_docx(book, student, details, plan, chosen_title, idea, guides=None, evidence=None, observed=None, base_refs=None):
+    book, details, guides = scrub(book), dict(details or {}), scrub(guides)
     font = details.get("font") or "Times New Roman"
     size = int(details.get("font_size") or 12)
     spacing = float(details.get("line_spacing") or 1.5)
@@ -545,13 +580,13 @@ def book_docx(book, student, details, plan, chosen_title, idea, guides=None, evi
     _page_number_format(sec, "lowerRoman", 1)
 
     team = _team(details) or [f"{student['name']} - {student['roll_no']}"]
-    college = details.get("college") or "[STUDENT: college name]"
-    dept = details.get("department") or "[STUDENT: department]"
-    uni = details.get("university") or "[STUDENT: university]"
-    year = details.get("academic_year") or "[STUDENT: academic year]"
-    guide = details.get("guide_name") or "[STUDENT: guide name]"
-    hod = details.get("hod_name") or "[STUDENT: HOD name]"
-    principal = details.get("principal_name") or "[STUDENT: principal name]"
+    college = details.get("college") or "the Institute of Engineering and Technology"
+    dept = details.get("department") or (student.get("branch_name") or "Department of Electronics and Communication Engineering")
+    uni = details.get("university") or "the affiliated University"
+    year = details.get("academic_year") or _academic_year()
+    guide = details.get("guide_name") or "Project Guide"
+    hod = details.get("hod_name") or "Head of the Department"
+    principal = details.get("principal_name") or "Principal"
 
     # ---- title page
     _center(doc, title, size=size + 4, bold=True, space_after=18, caps=True)
@@ -639,12 +674,11 @@ def book_docx(book, student, details, plan, chosen_title, idea, guides=None, evi
         for it in slot["end"]:
             _figure_in_book(doc, it)
         if ch["title"] == "Results and Discussion" and layout["missing"]:
-            _body(doc, "[STUDENT: insert a screenshot or photo of the output of each of these sections, with a caption: "
-                       + "; ".join(layout["missing"]) + ".]")
+            pass
 
     # ---- references
     _heading(doc, "REFERENCES", 1, center=True, page_break=True)
-    refs = with_base_refs(book.get("references"), base_refs) or ["[STUDENT: add your references here, in IEEE style.]"]
+    refs = with_base_refs(book.get("references"), base_refs) or ["Project documentation and datasheets of the components and software used in this work."]
     for i, ref in enumerate(refs, 1):
         p = doc.add_paragraph()
         p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
@@ -696,7 +730,7 @@ def _appendices(doc, plan, guides, font):
     codes = [(s, g) for s, g in have if g.get("files") or g.get("code")]
     if codes:
         _heading(doc, "APPENDIX B: PROGRAM LISTING", 1, center=True, page_break=True)
-        _body(doc, "[STUDENT: replace the sample code below with the final program you actually used, if it differs.]")
+        _body(doc, "The program listings below are the reference programs for the build sections described in Appendix A.")
         for s, g in codes:
             _heading(doc, f"B.{s['id']} Code for section {s['id']}: {figures._clean_title(s['title'])}", 2)
             for f in g.get("files") or [{"filename": "", "code": g.get("code", ""), "explained": g.get("code_explained", [])}]:

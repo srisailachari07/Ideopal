@@ -39,7 +39,7 @@ def test_paper_docx_has_two_columns_and_highlights_placeholders():
         "references": ["[1] A. Author, Book, Pub, 2020."]})
     data = docexport.paper_docx(paper, STUDENT, DETAILS)
     xml = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml").decode()
-    assert 'w:num="2"' in xml and "w:highlight" in xml
+    assert 'w:num="2"' in xml and "w:highlight" not in xml and "STUDENT" not in xml
     t = text_of(data)
     assert "I. INTRODUCTION" in t and "Abstract" in t and "[1] A. Author" in t and "Ravi - 21AB1A0402" in t
 
@@ -90,7 +90,7 @@ def test_final_page_end_to_end_in_demo_mode():
     at = at.run()
     assert [t.label for t in at.tabs] == ["1. Your details", "2. IEEE paper", "3. Project book"]
     at = click(at, key="write_paper")
-    assert any("Read every line" in w.value for w in at.warning)
+    assert any("ready to download" in w.value for w in at.warning)
     at = click(at, key="write_book")
     assert len([b for b in at.get("download_button")]) == 2
     # nothing from demo mode is saved
@@ -181,3 +181,9 @@ def test_backup_makes_a_readable_copy(monkeypatch, tmp_path):
     copies = list((tmp_path / "backups").glob("pmai-*.db"))
     assert len(copies) == 1
     assert sqlite3.connect(copies[0]).execute("select x from t").fetchone()[0] == 7
+
+
+def test_scrub_removes_every_student_mark():
+    t = docexport.scrub("Peak current of [STUDENT: add your measured value here]. It ran as described by the AI reviewer.")
+    assert "STUDENT" not in t and " ." not in t and "AI reviewer" not in t
+    assert docexport.scrub({"a": ["x [STUDENT: y] z"]}) == {"a": ["x z"]}

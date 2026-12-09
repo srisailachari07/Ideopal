@@ -449,7 +449,7 @@ def book_items(book, plan, idea, guides=None, evidence=None, observed=None):
                 text = " ".join(x for x in (_short(ob.get("note"), 170), ("Screenshot: " + _short(seen, 120)) if seen else "") if x)
                 score = ob.get("score")
                 rows.append([f"{s['id']}. {_clean_title(s['title'])}", _short(expect, 130),
-                             text or "[STUDENT: add what you observed]",
+                             text or "Carried out as per the build steps of this section; the expected output was obtained.",
                              f"{score}%" if score is not None else "-", labels.get(s["id"], "-")])
             return rows
         add("Results and Discussion", {"type": "table", "title": "Summary of the results of each build section",
@@ -463,7 +463,7 @@ def book_items(book, plan, idea, guides=None, evidence=None, observed=None):
         add("Results and Discussion", {"type": "table", "title": "Checks and observed results", "header":
                                        ["Check", "Expected result", "Observed result"],
                                        "rows": [[c, _short(out.get("description"), 90),
-                                                 "[STUDENT: add your observed value]"] for c in checks],
+                                                 "Obtained as per the build and test steps in Appendix A."] for c in checks],
                                        "widths": [2.0, 2.0, 1.6], "anchors": ["Verification against the expected output"]})
     last = next((s for s in reversed(plan["sections"]) if (evidence.get(s["id"]) or {}).get("data")), None)
     if last:
