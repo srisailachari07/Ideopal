@@ -186,10 +186,10 @@ def test_project_search_box_runs_in_demo_mode():
     at = new_app()
     at = register(at)
     at = click(at, key="search_ideas")
-    assert any("Type a topic" in w.value for w in at.warning)
+    assert any("Type or paste a project title" in w.value for w in at.warning)
     at.text_input(key="idea_topic").input("low power").run()
     at = click(at, key="search_ideas")
-    assert not at.exception and at.session_state["ideas"]
+    assert not at.exception and at.session_state["search"]["q"] == "low power"
 
 
 def test_brief_and_ideas_library_pages():

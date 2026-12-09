@@ -910,6 +910,67 @@ def saved_ideas(student_id, domain, category=None, year=""):
     return out
 
 
+def _norm_title(text):
+    """Lower-case letters and digits only, so quotes, dashes, numbering and spacing never block a match."""
+    import re as _re
+    t = str(text or "").lower()
+    t = _re.sub(r"^\s*(?:\d+[.)]|[-*\u2022])\s+", "", t)           # a leading "1." or "-" from a pasted list
+    return " ".join(_re.sub(r"[^a-z0-9]+", " ", t).split())
+
+
+_STOP = {"a", "an", "and", "the", "of", "for", "to", "in", "on", "with", "using", "based", "by", "from", "via", "into"}
+
+
+def search_ideas(student_id, query, domain=None):
+    """Look through every idea this student was shown and every project they chose, in any domain.
+
+    Returns [(domain, idea)], best first. If the query is an exact title (a pasted title), ONLY that project comes back.
+    No AI is used, so the result is instant and always the project that was saved."""
+    q = _norm_title(query)
+    if not q:
+        return []
+    with closing(connect()) as con:
+        rows = [(r["domain"], r["idea_json"]) for r in con.execute(
+            "SELECT domain, idea_json FROM idea_library WHERE student_id = ?", (student_id,)).fetchall()]
+        rows += [(r["domain"], r["idea_json"]) for r in con.execute(
+            "SELECT domain, idea_json FROM projects WHERE student_id = ?", (student_id,)).fetchall()]
+    words = [w for w in q.split() if w not in _STOP] or q.split()
+    best = {}
+    for dom, raw in rows:
+        try:
+            idea = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        title = _norm_title(idea.get("title"))
+        if not title:
+            continue
+        text = " ".join(str(idea.get(k) or "") for k in ("problem", "novelty", "outcome")) + " " + " ".join(
+            str(x) for k in ("key_components", "software_needed", "materials_needed") for x in (idea.get(k) or []))
+        text = title + " " + _norm_title(text)
+        if title == q:
+            score = 100
+        elif len(q) >= 12 and (q in title or (len(title) >= 12 and title in q)):
+            score = 80
+        else:
+            in_title = sum(1 for w in words if w in title.split())
+            in_text = sum(1 for w in words if w in text.split())
+            if in_title == len(words):
+                score = 60
+            elif in_text == len(words):
+                score = 40
+            elif len(words) >= 3 and in_text / len(words) >= 0.7:
+                score = 20 * in_text / len(words)
+            else:
+                continue
+        score += 0.5 if dom == domain else 0
+        if title not in best or score > best[title][0]:
+            best[title] = (score, dom, idea)
+    ranked = sorted(best.values(), key=lambda x: -x[0])
+    if ranked and ranked[0][0] >= 100:
+        ranked = [r for r in ranked if r[0] >= 100]
+    return [(dom, idea) for _, dom, idea in ranked]
+
+
 def adopt_chosen_ideas(student_id):
     """Projects chosen before the idea library existed go into it too."""
     for p in list_projects(student_id):
